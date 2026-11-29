@@ -19,10 +19,10 @@ x86-64 (AVX2), and builds and runs anywhere with a C++20 compiler.
 |---|---|---|---|---|
 | 3.7.0 | **3624** (±18, #74, 716 games) | Not yet tested | Not yet tested | Not yet tested |
 | 3.6.0 | N/A | N/A | N/A | N/A |
-| 3.5.0 | **3562** (±16, #89, 991 games) | N/A | **3484** (±18, #93, 560 games) | N/A |
+| 3.5.0 | **3562** (±16, #90, 1023 games) | N/A | **3484** (±18, #93, 560 games) | N/A |
 | 3.4 or earlier | N/A | N/A | N/A | N/A |
 
-<sub>CCRL ratings as of 2026-11-20.</sub>
+<sub>CCRL ratings as of 2026-11-29.</sub>
 
 ## Evaluation
 
