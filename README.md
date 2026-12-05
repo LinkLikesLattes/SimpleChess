@@ -17,12 +17,12 @@ x86-64 (AVX2), and builds and runs anywhere with a C++20 compiler.
 
 | Version | CCRL Blitz 1CPU | CCRL Blitz 8CPU | CCRL 40/15 1CPU | CCRL 40/15 4CPU |
 |---|---|---|---|---|
-| 3.7.0 | **3624** ±18 (#74, 716 games) ||||
+| 3.7.0 | **3625** ±18 (#74, 746 games) ||||
 | 3.6.0 |||||
-| 3.5.0 | **3562** ±16 (#90, 1023 games) || **3484** ±18 (#93, 560 games) ||
+| 3.5.0 | **3563** ±15 (#91, 1055 games) || **3484** ±18 (#95, 560 games) ||
 | 3.4 or earlier |||||
 
-<sub>CCRL ratings as of 2026-11-29.</sub>
+<sub>CCRL ratings as of 2026-12-05.</sub>
 
 ## Evaluation
 
