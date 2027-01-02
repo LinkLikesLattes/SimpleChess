@@ -283,12 +283,24 @@ inline std::uint32_t make_threat_index(int attacker, int from, int to, int attac
 // Quantisation scales (must match the net quantiser and the trainer's
 // save scheme): feature transformer x QA (int8 weights), L1 x QB (int8). The
 // int16 accumulator holds sums of int8 weights (activation scale 127).
+// QB is the L1 scale of every output in a version-5 SCN5 file; a version-6 file
+// carries one L1 scale per output instead (Net::l1_deq).
 constexpr int QA = 127;
 constexpr int QB = 64;
 
 // Stack-buffer caps for the quant path (no per-eval heap allocation).
-constexpr int MAX_HL = 512;    // tight accumulator slots (2 KB, not 4 KB) for a 32 KB L1d; x86 campaign A10.
-                               // load() rejects nets with hl > MAX_HL, so this is a hard cap, not a hint.
+// SC_MAX_HL: 512 (default, 3.x) keeps the tight accumulator slots (2 KB, not 4 KB) for a 32 KB L1d (x86 campaign
+// A10); a 4.0 build passes -DSC_MAX_HL=768 for the 768-wide v4 nets. load() rejects nets with hl > MAX_HL, so this is
+// a hard cap, not a hint; any multiple of 64 up to it loads.
+#ifndef SC_MAX_HL
+#if SC_V4
+#define SC_MAX_HL 768   // SCNNUEv4 (nnue_v4.cpp)
+#else
+#define SC_MAX_HL 512
+#endif
+#endif
+static_assert(SC_MAX_HL % 64 == 0, "SC_MAX_HL must be a multiple of 64");
+constexpr int MAX_HL = SC_MAX_HL;
 constexpr int MAX_L2 = 64;
 // Fixed-point scale for the float labeler's incremental accumulator. Integer add is
 // associative, so incremental == from-scratch bit-exactly; S is large enough that the
@@ -360,6 +372,10 @@ struct Net {
     // L1 weights transposed to [bucket*L2 + o][HL] (HL contiguous) for the sdot
     // dot-product path; built from l1w_i on load.
     WVec<std::int8_t> l1w_dot;     // 64-B aligned (G3): 512 B rows per output
+    // L1 dequantise divisor per output [bucket*L2 + o] = QA x that output's L1 scale: QA*QB for
+    // every output of a version-5 file (the constant every SCN5 net used), the file's scale x QA
+    // for version 6. Built on load (quant net).
+    std::vector<float> l1_deq;
     std::vector<float> l3w_t;      // A6: [b*32 + i] = l3w[i*OB + b] -- contiguous per output bucket
     // int8 body: L2 weights as [bucket*32 + o][L2] (input contiguous) and L3 as
     // [bucket*32 + i]; per-layer global scale. Built from l2w/l3w on load (quant net).

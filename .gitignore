@@ -4,8 +4,9 @@
 *.o
 *.d
 compile_commands.json
-# float nets (only the quantised .scn5 playing net is shipped)
+# float nets (only the quantised .scnnue playing net is shipped)
 /nets/*.scn4
+/nets/*.scnnuefl
 # editor / OS / Python cruft
 .DS_Store
 .vscode/

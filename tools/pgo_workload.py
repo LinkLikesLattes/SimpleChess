@@ -39,7 +39,7 @@ if not os.environ.get("PGO_NO_SANDBOX"):
     os.makedirs(os.path.join(SANDBOX, "nets"))
     sb_net = os.path.join(SANDBOX, "nets", os.path.basename(net))
     shutil.copy2(net, sb_net)
-    if not net.endswith(".scn5"):
+    if not net.endswith((".scn5", ".scnnue")):
         import glob as _glob
         boot = sorted(_glob.glob("nets/*.scn5"))
         if not boot:
@@ -83,7 +83,7 @@ def run_pass(net_path, tag, d):
     print(f"pgo_workload[{tag}]: {total:,} nodes in {dt:.1f}s ({total/dt:,.0f} nps), depth {d}")
 
 # Primary pass: the passed net (quant SCN5 for the shipping play path).
-run_pass(net, "quant" if net.endswith(".scn5") else "primary", depth)
+run_pass(net, "quant" if net.endswith((".scn5", ".scnnue")) else "primary", depth)
 
 # §2.5: also profile the FLOAT path (eval_float) — the path self-play labels with
 # (.scn4). WITHOUT this pass, a quant-only profile marks eval_float as dead code and
@@ -94,7 +94,8 @@ run_pass(net, "quant" if net.endswith(".scn5") else "primary", depth)
 import glob
 float_net = os.environ.get("PGO_FLOAT")
 if not float_net:
-    cands = sorted(glob.glob("data/*.scn4") + glob.glob("nets/*.scn4") + glob.glob("*.scn4"),
+    fx = "scnnuefl" if net.endswith((".scnnue", ".scnnuefl")) else "scn4"   # the float form the engine reads
+    cands = sorted(glob.glob(f"data/*.{fx}") + glob.glob(f"nets/*.{fx}") + glob.glob(f"*.{fx}"),
                    key=lambda p: os.path.getmtime(p), reverse=True)
     float_net = cands[0] if cands else None
 if float_net and os.path.exists(float_net):

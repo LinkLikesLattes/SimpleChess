@@ -20,7 +20,7 @@ Install in DroidFish
   Any other UCI front-end or tournament harness: the single file is all it needs.
 
 Other networks
-  A different SCNNUEv<MAJOR>-<date>.scn5 placed beside the binary (or in a `nets/` subfolder) is
+  A different SCNNUEv<MAJOR>-<date>.scnnue placed beside the binary (or in a `nets/` subfolder) is
   used instead when it is newer than the embedded one; the UCI option EvalFile overrides either.
 
 Notes

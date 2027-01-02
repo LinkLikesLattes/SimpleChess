@@ -55,6 +55,17 @@
 #endif
 #endif
 
+// GCL: givesCheck for a searched move only when the LMR branch, its one reader after the move, will run; the first
+// move of a node and every move at depth 1 skip it. The value read is the same, so results are identical. x86 only:
+// on NEON it stayed under the 0.5% bar on every path (play +0.26% ab_nps, +0.34% gameab; label -0.21% at 10 workers).
+#ifndef SC_GC_LMR
+#if defined(__x86_64__) || defined(_M_X64)
+#define SC_GC_LMR 1
+#else
+#define SC_GC_LMR 0
+#endif
+#endif
+
 namespace engine {
 
 // Root-move noise for self-play data generation. When > 0, each root move gets a
@@ -154,28 +165,48 @@ namespace {
 // Margins are in centipawns unless noted. SC_PARAM (tune.hpp) makes each a
 // constexpr in a normal build and a UCI spin option in an SC_TUNE build, which is
 // what the SPSA driver (tools/tune/spsa.py) plays; the range is the option's.
+// kX[S], S the search mode: [0] normal play, given here; [1] SolverMode, solver_params.hpp; [2] DeepAnalysisMode,
+// deep_params.hpp. S is the template argument of the search functions, so the choice costs nothing at run time.
 
+// Root sweep: through this depth every legal root move is a PV line of its own (full window, no root reduction),
+// so a move that only a full search shows to be winning is in the hash and the root order before the search
+// narrows to the requested lines. Only those are reported. The threads share the moves out. 0 = off (normal play).
+// The first is for a search on the clock; one without can afford the deeper sweep: 3-7 s at 8 threads, once.
+SC_PARAM(kRootSweepDepth,    0,    0,    40)
+SC_PARAM(kRootSweepInfinite, 0,    0,    40)
+// SolverMode, `go infinite` (Worker::solve_infinite): a move takes over from the published line at a lower depth only
+// by more than kSweepMargin; the time given to the other root moves in round r is kRoundMs * 2^r, r at most kRoundCap.
+constexpr Value        kSweepMargin = 30;
+constexpr std::int64_t kRoundMs     = 1000;
+constexpr int          kRoundCap    = 6;
 SC_PARAM(kIIRMinDepth,       4,    2,    10)     // reduce when no TT move at/above this depth
 SC_PARAM(kRazorMaxDepth,     2,    1,    8)      // razoring applies at depth <= this
 SC_PARAM(kRazorMargin,       295,  50,   800)    // per-depth margin below alpha
 SC_PARAM(kRFPMaxDepth,       8,    3,    16)     // reverse futility max depth
-SC_PARAM(kRFPMargin,         90,   20,   200)    // per-depth margin above beta
+SC_PARAM6(kRFPMargin, 90, 90, 90, 90, 90, 90, 20, 200)   // per-depth margin above beta (gated)
 SC_PARAM(kRFPImproving,      71,   0,    200)    // margin given back when improving
 SC_PARAM(kNMPMinDepth,       2,    1,    8)      // null move minimum depth
-SC_PARAM(kNMPBase,           3,    1,    8)      // null move reduction: base ...
+SC_PARAM6(kNMPBase, 3, 3, 3, 3, 3, 3, 1, 8)            // null move reduction: base (gated) ...
 SC_PARAM(kNMPDepthDiv,       3,    2,    10)     // ... + depth / this ...
 SC_PARAM(kNMPEvalDiv,        204,  50,   600)    // ... + min(3, (eval - beta) / this)
+// Zugzwang (SolverMode): no null move with at most this many legal moves; from the verify depth on, a null-move
+// cutoff must be confirmed by a search without null moves near the root of that search. 0 = off, both.
+SC_PARAM(kNMPFewMoves,       0,    0,    64)
+SC_PARAM(kNMPVerifyDepth,    0,    0,    64)
+// A walled-in queen (walled_queens()) takes this many centipawns off its side's static eval (SolverMode). 0 = off.
+SC_PARAM(kWalledQueen,       0,    0,    2500)
 SC_PARAM(kProbCutMinDepth,   5,    3,    10)
 SC_PARAM(kProbCutMargin,     197,  50,   500)    // beta + margin must be beaten by a capture
 SC_PARAM(kSingularMinDepth,  7,    4,    14)     // >= 4 keeps depth - 1 + extension >= 1
 SC_PARAM(kSingularBetaMul,   38,   4,    96)     // singular beta = tt value - depth * this / 16
 SC_PARAM(kLmpBase,           7,    0,    12)     // quiet budget (base + d * d * mul / 16) / (2 - improving)
-SC_PARAM(kLmpMul,            19,   4,    40)
+SC_PARAM6(kLmpMul, 19, 19, 19, 19, 19, 19, 4, 40)      // (gated)
 SC_PARAM(kFutilityMaxDepth,  10,   3,    16)     // futility pruning of quiets
 SC_PARAM(kFutilityBase,      103,  0,    300)
-SC_PARAM(kFutilityPerDepth,  116,  30,   300)
+SC_PARAM6(kFutilityPerDepth, 116, 116, 116, 116, 116, 116, 30, 300)   // (gated)
 SC_PARAM(kSeeGateMaxDepth,   8,    3,    14)     // SEE pruning applies at depth <= this
 SC_PARAM(kSeeQuietMargin,    58,   10,   200)    // quiets must not lose more than this * depth
+constexpr int kSeeNever = 10000;                 // a kSeeQuietMargin of this or more: quiets are not pruned by SEE
 SC_PARAM(kSeeCaptureMargin,  173,  30,   400)    // captures likewise
 SC_PARAM(kQsFutilityMargin,  194,  50,   500)    // qsearch delta-pruning cushion
 SC_PARAM(kAspirationDelta,   15,   5,    80)     // initial aspiration half-window
@@ -183,6 +214,7 @@ SC_PARAM(kAspirationDelta,   15,   5,    80)     // initial aspiration half-wind
 // then the per-move terms below are added and the sum truncated to whole plies.
 SC_PARAM(kLmrBase,           70,   -50,  250)
 SC_PARAM(kLmrDiv,            232,  120,  500)
+SC_PARAM6(kLmrGate, 0, 0, 0, 0, 0, 0, -1024, 1024)     // LMR offset per gate cell, 1/1024 ply (gated)
 SC_PARAM(kLmrNotImproving,   1046, 0,    3072)
 SC_PARAM(kLmrCutNode,        1803, 0,    4096)
 SC_PARAM(kLmrPvNode,         1050, 0,    3072)
@@ -216,7 +248,12 @@ SC_PARAM(kCorrUpdNoBest,     146,  16,   480)
 // Equal-position depth cap (v1.6.1): stop deepening a real-game search past this
 // depth once the score is within kGameCapMargin of 0 and the best move has held
 // for kGameCapStable iterations. Clock games only (use_clock gate).
-constexpr Depth kGameDepthCap   = 30;
+// SC_GAME_DEPTH_CAP: the cap's depth, 0 = no cap (candidate A1: the rule predates the net and was never tested
+// at long controls with it).
+#ifndef SC_GAME_DEPTH_CAP
+#define SC_GAME_DEPTH_CAP 30
+#endif
+constexpr Depth kGameDepthCap   = SC_GAME_DEPTH_CAP;
 constexpr Value kGameCapMargin  = 75;   // "roughly equal" band (cp)
 constexpr int   kGameCapStable  = 3;
 
@@ -253,20 +290,30 @@ constexpr Depth kBreadthMinDepth   = 6;    // trust the root gap only from this 
 // Late-move-reduction table in 1/1024 ply, indexed [depth][move number]; log-shaped.
 // Built at startup, and rebuilt when a tuning build changes kLmrBase or kLmrDiv.
 using LmrTable = std::array<std::array<std::int16_t, 64>, 64>;
-[[nodiscard]] LmrTable build_lmr() {
+[[nodiscard]] LmrTable build_lmr(int S) {
     LmrTable t{};
     for (int d = 1; d < 64; ++d)
         for (int m = 1; m < 64; ++m)
             t[d][m] = static_cast<std::int16_t>(
-                1024.0 * (kLmrBase / 100.0 + std::log(d) * std::log(m) / (kLmrDiv / 100.0)));
+                1024.0 * (kLmrBase[S] / 100.0 + std::log(d) * std::log(m) / (kLmrDiv[S] / 100.0)));
     return t;
 }
 #if SC_TUNE
-LmrTable kLmr = build_lmr();
-const bool kLmr_hooked = (tune::on_change([] { kLmr = build_lmr(); }), true);
+LmrTable kLmr[3] = {build_lmr(0), build_lmr(1), build_lmr(2)};
+const bool kLmr_hooked = (tune::on_change([] { for (const int S : {0, 1, 2}) kLmr[S] = build_lmr(S); }), true);
 #else
-const LmrTable kLmr = build_lmr();
+const LmrTable kLmr[3] = {build_lmr(0), build_lmr(1), build_lmr(2)};   // [search mode]
 #endif
+
+// The gate cell of a node (SC_PARAM6): 2 x material band + eval band, from the men on the board and the node's
+// static eval (VALUE_NONE in check: band 0).
+constexpr int kGateEvalCp = 100;
+[[nodiscard]] inline int gate_cell(const Board& board, Value static_eval) noexcept {
+    const int men   = board.occ().count();
+    const int mband = men >= 24 ? 2 : (men >= 12 ? 1 : 0);
+    const int eband = static_eval != VALUE_NONE && (static_eval >= kGateEvalCp || static_eval <= -kGateEvalCp);
+    return 2 * mband + eband;
+}
 
 // Convert a TT-stored mate or tablebase score (distance counted from the stored node) back to the
 // root-relative form the search uses at `ply`. `r50c` is the position's halfmove clock: a result the
@@ -327,6 +374,63 @@ const LmrTable kLmr = build_lmr();
            static_cast<int>(v >= threshold ? Bound::LOWER : Bound::UPPER);
 }
 
+// Is c's queen on sq shut in for good? Every square it can reach costs it (a pawn, a minor, a rook or an unopposed
+// king takes back), and of its own men only blocked pawns stand next to it on its lines, so none can step aside. The
+// network still counts such a queen as a whole one.
+[[nodiscard]] bool walled_in(const Board& board, chess::Square sq, Color c) {
+    using at          = chess::attacks;
+    const Color    e  = ~c;
+    const Bitboard us = board.us(c), all = board.occ();
+    const Bitboard reach = at::queen(sq, all);
+    // Own men on its lines: pawns with a man in front and nothing to take.
+    Bitboard own = reach & us;
+    if (!(own & ~board.pieces(PieceType::PAWN, c)).empty()) return false;
+    const int up = c == Color::WHITE ? 8 : -8;
+    while (!own.empty()) {
+        const chess::Square p(static_cast<int>(own.pop()));
+        if (!(all & Bitboard::fromSquare(chess::Square(p.index() + up)))) return false;
+        if (!(at::pawn(c, p) & board.us(e)).empty()) return false;
+    }
+    const Bitboard empty = all ^ Bitboard::fromSquare(sq);   // the board once the queen has left
+    const Bitboard diag = board.pieces(PieceType::BISHOP, e), line = board.pieces(PieceType::ROOK, e);
+    Bitboard       to   = reach & ~us;
+    if ((to & (board.pieces(PieceType::ROOK, e) | board.pieces(PieceType::QUEEN, e))).empty() == false) return false;
+    while (!to.empty()) {
+        const chess::Square t(static_cast<int>(to.pop()));
+        if (!(at::pawn(c, t) & board.pieces(PieceType::PAWN, e)).empty()) continue;
+        if (!(at::knight(t) & board.pieces(PieceType::KNIGHT, e)).empty()) continue;
+        if (!(at::bishop(t, empty) & diag).empty()) continue;
+        if (!(at::rook(t, empty) & line).empty()) continue;
+        if ((at::king(t) & board.pieces(PieceType::KING, e)).empty()) return false;
+        // Only the king guards it: it may take there unless one of c's other men covers the square.
+        const Bitboard cover = (at::pawn(e, t) & board.pieces(PieceType::PAWN, c)) |
+                               (at::knight(t) & board.pieces(PieceType::KNIGHT, c)) |
+                               (at::king(t) & board.pieces(PieceType::KING, c)) |
+                               (at::bishop(t, empty) & board.pieces(PieceType::BISHOP, c)) |
+                               (at::rook(t, empty) & board.pieces(PieceType::ROOK, c));
+        if (!cover.empty()) return false;
+    }
+    return true;
+}
+
+// Walled-in queens, the opponent's minus our own (side to move's view).
+[[nodiscard]] int walled_queens(const Board& board) {
+    int n = 0;
+    for (const Color c : {Color(Color::WHITE), Color(Color::BLACK)}) {
+        Bitboard q = board.pieces(PieceType::QUEEN, c);
+        while (!q.empty())
+            if (walled_in(board, chess::Square(static_cast<int>(q.pop())), c)) n += c == board.sideToMove() ? -1 : 1;
+    }
+    return n;
+}
+
+[[nodiscard]] bool few_legal_moves(const Board& board, int limit) {
+    if (limit == 0) return false;
+    chess::Movelist moves;
+    chess::movegen::legalmoves(moves, board);
+    return static_cast<int>(moves.size()) <= limit;
+}
+
 [[nodiscard]] bool has_non_pawn_material(const Board& board, Color stm) noexcept {
     return !(board.pieces(PieceType::KNIGHT, stm) | board.pieces(PieceType::BISHOP, stm) |
              board.pieces(PieceType::ROOK, stm) | board.pieces(PieceType::QUEEN, stm))
@@ -379,6 +483,7 @@ void Search::start(const Board& root, const SearchLimits& limits) {
     budget_     = compute_budget(limits, root.sideToMove(), game_ply);
     start_time_.store(now(), std::memory_order_relaxed);  // published by the release stores below
 
+    sweep_.reset();
     for (auto& w : workers_) w->new_search();
     tt_.new_search();
     syzygy::reset_hits();
@@ -386,6 +491,9 @@ void Search::start(const Board& root, const SearchLimits& limits) {
     width_.store(0, std::memory_order_relaxed);  // every search opens at full depth-focus
     pondering_.store(limits.ponder, std::memory_order_release);  // search free until ponderhit
     stop_.store(false, std::memory_order_release);
+#if SC_STOP_D1
+    stop_req_.store(false, std::memory_order_release);
+#endif
     searching_.store(true, std::memory_order_release);
 
 #if !SC_SEARCH_POOL
@@ -402,7 +510,11 @@ void Search::start(const Board& root, const SearchLimits& limits) {
 #endif
 }
 
+#if SC_STOP_D1
+void Search::stop() { stop_req_.store(true, std::memory_order_release); }
+#else
 void Search::stop() { stop_.store(true, std::memory_order_release); }
+#endif
 
 void Search::ponderhit() {
     // Pondering ran on the opponent's clock (free). The engine's own clock only
@@ -427,6 +539,37 @@ void Search::wait() {
     pool_done_cv_.wait(lk, [this] { return pool_active_ == 0; });
 #endif
 }
+
+#if SC_GEN_INLINE
+void Search::run(const Board& root, const SearchLimits& limits) {
+    if (workers_.size() != 1) {
+        start(root, limits);
+        wait();
+        return;
+    }
+    stop();
+    wait();
+    // start()'s setup, then the one worker's think() on this thread.
+    root_   = root;
+    limits_ = limits;
+    const int game_ply = 2 * (static_cast<int>(root.fullMoveNumber()) - 1) +
+                         (root.sideToMove() == Color::BLACK ? 1 : 0);
+    budget_ = compute_budget(limits, root.sideToMove(), game_ply);
+    start_time_.store(now(), std::memory_order_relaxed);
+    sweep_.reset();
+    workers_[0]->new_search();
+    tt_.new_search();
+    syzygy::reset_hits();
+    width_.store(0, std::memory_order_relaxed);
+    pondering_.store(limits.ponder, std::memory_order_release);
+    stop_.store(false, std::memory_order_release);
+#if SC_STOP_D1
+    stop_req_.store(false, std::memory_order_release);
+#endif
+    searching_.store(true, std::memory_order_release);
+    workers_[0]->think();
+}
+#endif
 
 void Search::pool_spawn() {
     pool_quit_   = false;
@@ -464,6 +607,12 @@ void Search::pool_loop(int id) {
     }
 }
 
+void Search::set_mode(SearchMode mode) {
+    stop();
+    wait();
+    mode_ = mode;
+}
+
 void Search::new_game() {
     stop();
     wait();
@@ -489,6 +638,8 @@ void Worker::new_search() {
     root_n_      = 0;
     pv_idx_       = 0;
     multipv_      = 1;
+    only_         = Move(Move::NO_MOVE);
+    null_min_ply_ = 0;
     pv_len_.fill(0);
 }
 
@@ -498,26 +649,43 @@ bool Worker::should_stop() {
     // Always let the first iteration finish so we can return a real move.
     if (completed_ < 1) return false;
 
-    if ((nodes_.load(std::memory_order_relaxed) & 1023) == 0) {
-        // Only the main worker enforces the shared limits; helpers run until
-        // it raises the stop flag.
-        if (id_ != 0) return false;
+    if ((nodes_.load(std::memory_order_relaxed) & 1023) == 0) return poll_limits();
+    return false;
+}
 
-        if (pool_.limits_.nodes && pool_.total_nodes() >= pool_.limits_.nodes) {
-            pool_.stop_.store(true, std::memory_order_relaxed);
-            return true;
-        }
-        if (pool_.budget_.use_clock && !pool_.pondering_.load(std::memory_order_acquire) &&
-            elapsed_ms(pool_.start_time_.load(std::memory_order_relaxed)) >= pool_.budget_.hard_ms) {
-            pool_.stop_.store(true, std::memory_order_relaxed);
-            return true;
-        }
+// The checks themselves; also run by a main worker that waits instead of searching (root sweep).
+bool Worker::poll_limits() {
+    // Only the main worker enforces the shared limits; helpers run until
+    // it raises the stop flag.
+    if (id_ != 0) return false;
+#if SC_STOP_D1
+    if (pool_.stop_req_.load(std::memory_order_relaxed)) {
+        pool_.stop_.store(true, std::memory_order_relaxed);
+        return true;
+    }
+#endif
+
+    if (pool_.limits_.nodes && pool_.total_nodes() >= pool_.limits_.nodes) {
+        pool_.stop_.store(true, std::memory_order_relaxed);
+        return true;
+    }
+    if (pool_.budget_.use_clock && !pool_.pondering_.load(std::memory_order_acquire) &&
+        elapsed_ms(pool_.start_time_.load(std::memory_order_relaxed)) >= pool_.budget_.hard_ms) {
+        pool_.stop_.store(true, std::memory_order_relaxed);
+        return true;
+    }
+    // The end of a timed part of solve_infinite().
+    if (const std::int64_t cut = pool_.sweep_.cut_ms.load(std::memory_order_relaxed);
+        cut > 0 && elapsed_ms(pool_.start_time_.load(std::memory_order_relaxed)) >= cut) {
+        pool_.stop_.store(true, std::memory_order_relaxed);
+        return true;
     }
     return false;
 }
 
 // ---- Quiescence ----------------------------------------------------------------
 
+template <int S>
 Value Worker::qsearch(Board& board, Stack* ss, Value alpha, Value beta) {
     const bool pv_node = beta - alpha > 1;
 
@@ -565,6 +733,7 @@ Value Worker::qsearch(Board& board, Stack* ss, Value alpha, Value beta) {
             raw_eval = tt_eval;  // reuse the stored static eval as-is (already damped when written)
         } else {
             raw_eval = nnue::evaluate(*nn_, board);
+            if (S && kWalledQueen[S]) raw_eval += walled_queens(board) * kWalledQueen[S];
             raw_eval -= raw_eval * static_cast<int>(board.halfMoveClock()) / 199;   // 50-move damping
         }
         best     = raw_eval;
@@ -575,7 +744,7 @@ Value Worker::qsearch(Board& board, Stack* ss, Value alpha, Value beta) {
         if (best >= beta) return best;
         if (best > alpha) alpha = best;
 
-        futility_base = best + kQsFutilityMargin;
+        futility_base = best + kQsFutilityMargin[S];
     }
     ss->static_eval = raw_eval;
 
@@ -635,7 +804,7 @@ Value Worker::qsearch(Board& board, Stack* ss, Value alpha, Value beta) {
         nnue::prefetch_eval(ck);   // the same for its eval-cache slot
         nnue::acc_make(*nn_, board, m);
         board.makeMove(m);
-        const Value score = -qsearch(board, ss + 1, -beta, -alpha);
+        const Value score = -qsearch<S>(board, ss + 1, -beta, -alpha);
         board.unmakeMove(m);
         nnue::acc_unmake(*nn_);
 
@@ -660,6 +829,7 @@ Value Worker::qsearch(Board& board, Stack* ss, Value alpha, Value beta) {
 
 // ---- Main search ----------------------------------------------------------------
 
+template <int S>
 Value Worker::negamax(Board& board, Stack* ss, Depth depth, Value alpha, Value beta,
                       bool cut_node) {
     const bool pv_node = beta - alpha > 1;
@@ -667,7 +837,7 @@ Value Worker::negamax(Board& board, Stack* ss, Depth depth, Value alpha, Value b
 
     pv_len_[ss->ply] = 0;
 
-    if (depth <= 0) return qsearch(board, ss, alpha, beta);
+    if (depth <= 0) return qsearch<S>(board, ss, alpha, beta);
 
     if (should_stop()) return VALUE_ZERO;
 
@@ -752,6 +922,7 @@ Value Worker::negamax(Board& board, Stack* ss, Depth depth, Value alpha, Value b
             raw_eval = tt_eval;  // reuse the stored static eval as-is (already damped when written)
         } else {
             raw_eval = nnue::evaluate(*nn_, board);
+            if (S && kWalledQueen[S]) raw_eval += walled_queens(board) * kWalledQueen[S];
             raw_eval -= raw_eval * static_cast<int>(board.halfMoveClock()) / 199;   // 50-move damping
         }
         // Fold in the learned per-pawn-structure correction. The corrected value
@@ -771,6 +942,7 @@ Value Worker::negamax(Board& board, Stack* ss, Depth depth, Value alpha, Value b
     // Razoring's qsearch and the singular verification search run on this same stack slot;
     // both put this value back afterwards.
     const Value eval_slot = ss->static_eval;
+    const int   cell      = gate_cell(board, eval_slot);   // SPSA 4 gates: material band x eval band
 
     // Is the static eval better than two plies ago? Loosens pruning when our
     // position is trending up, tightens it when trending down.
@@ -798,17 +970,17 @@ Value Worker::negamax(Board& board, Stack* ss, Depth depth, Value alpha, Value b
     // ---- Internal iterative reduction ----
     // No TT move at a node that matters means the previous search of this node
     // was shallow or absent; a reduced search will populate one cheaply.
-    if (!in_check && depth >= kIIRMinDepth && tt_move == Move(Move::NO_MOVE) &&
+    if (!in_check && depth >= kIIRMinDepth[S] && tt_move == Move(Move::NO_MOVE) && !(S && root) &&
         (pv_node || cut_node))
         --depth;
 
     if (!pv_node && !in_check && excluded == Move(Move::NO_MOVE)) {
         // ---- Razoring ----
         // Hopelessly below alpha at low depth: verify with qsearch and give up.
-        if (depth <= kRazorMaxDepth && eval + kRazorMargin * depth < alpha) {
+        if (depth <= kRazorMaxDepth[S] && eval + kRazorMargin[S] * depth < alpha) {
             // qsearch runs on this node's own stack slot and overwrites static_eval
             // with its raw eval; restore the corrected one the rest of the node reads.
-            const Value v = qsearch(board, ss, alpha - 1, alpha);
+            const Value v = qsearch<S>(board, ss, alpha - 1, alpha);
             ss->static_eval = eval_slot;
             if (pool_.stop_.load(std::memory_order_relaxed)) return VALUE_ZERO;
             if (v < alpha && !is_mate_score(v)) return v;
@@ -816,18 +988,19 @@ Value Worker::negamax(Board& board, Stack* ss, Depth depth, Value alpha, Value b
 
         // ---- Reverse futility pruning (static null move) ----
         // So far above beta that a real search is a formality.
-        if (depth <= kRFPMaxDepth && !is_mate_score(eval) &&
-            eval - kRFPMargin * depth + kRFPImproving * improving >= beta)
+        if (depth <= kRFPMaxDepth[S] && !is_mate_score(eval) &&
+            eval - kRFPMargin[S][cell] * depth + kRFPImproving[S] * improving >= beta)
             return (eval + beta) / 2;
 
         // ---- Null move pruning ----
         // Hand the opponent a free move; if we still beat beta the position is
         // almost certainly a cutoff. Disabled without non-pawn material
         // (zugzwang) and never twice in a row.
-        if (depth >= kNMPMinDepth && eval >= beta &&
+        if (depth >= kNMPMinDepth[S] && eval >= beta &&
             (ss - 1)->current_move != Move(Move::NULL_MOVE) &&
-            has_non_pawn_material(board, board.sideToMove())) {
-            const Depth R = kNMPBase + depth / kNMPDepthDiv + std::min(3, (eval - beta) / kNMPEvalDiv);
+            has_non_pawn_material(board, board.sideToMove()) &&
+            (!S || (ss->ply >= null_min_ply_ && !few_legal_moves(board, kNMPFewMoves[S])))) {
+            const Depth R = kNMPBase[S][cell] + depth / kNMPDepthDiv[S] + std::min(3, (eval - beta) / kNMPEvalDiv[S]);
 
             ss->current_move = Move(Move::NULL_MOVE);
             ss->moved_piece  = 12;
@@ -836,20 +1009,30 @@ Value Worker::negamax(Board& board, Stack* ss, Depth depth, Value alpha, Value b
             pool_.tt_.prefetch(board.zobristAfter(Move(Move::NULL_MOVE)));  // D3b: null child
             nnue::acc_make_null(*nn_);
             board.makeNullMove();
-            const Value v = -negamax(board, ss + 1, depth - R, -beta, -beta + 1, !cut_node);
+            const Value v = -negamax<S>(board, ss + 1, depth - R, -beta, -beta + 1, !cut_node);
             board.unmakeNullMove();
             nnue::acc_unmake_null(*nn_);
 
             if (pool_.stop_.load(std::memory_order_relaxed)) return VALUE_ZERO;
             // Never return unproven mate scores from a null search.
-            if (v >= beta) return is_mate_score(v) ? beta : v;
+            if (v >= beta) {
+                const Value cut = is_mate_score(v) ? beta : v;
+                if (!S || kNMPVerifyDepth[S] == 0 || depth < kNMPVerifyDepth[S] || null_min_ply_ > 0) return cut;
+                const Depth vd = std::max<Depth>(1, depth - R);
+                null_min_ply_  = ss->ply + std::max(1, 3 * vd / 4);
+                const Value u  = negamax<S>(board, ss, vd, beta - 1, beta, false);
+                null_min_ply_  = 0;
+                ss->static_eval = eval_slot;  // the verification search reuses this slot
+                if (pool_.stop_.load(std::memory_order_relaxed)) return VALUE_ZERO;
+                if (u >= beta) return cut;
+            }
         }
 
         // ---- ProbCut ----
         // If a good capture beats beta by a wide margin at reduced depth, the
         // full-depth search will almost certainly beat beta too.
-        const Value probcut_beta = beta + kProbCutMargin;
-        if (depth >= kProbCutMinDepth && !is_mate_score(beta) &&
+        const Value probcut_beta = beta + kProbCutMargin[S];
+        if (depth >= kProbCutMinDepth[S] && !is_mate_score(beta) &&
             !(probe.hit && tt_depth >= depth - 3 && tt_value < probcut_beta)) {
             OrderingContext pc_ctx;
             pc_ctx.tt_move = tt_move;
@@ -868,9 +1051,9 @@ Value Worker::negamax(Board& board, Stack* ss, Depth depth, Value alpha, Value b
                 pool_.tt_.prefetch(child_key(board, pm));
                 nnue::acc_make(*nn_, board, pm);
                 board.makeMove(pm);
-                Value v = -qsearch(board, ss + 1, -probcut_beta, -probcut_beta + 1);
+                Value v = -qsearch<S>(board, ss + 1, -probcut_beta, -probcut_beta + 1);
                 if (v >= probcut_beta && !pool_.stop_.load(std::memory_order_relaxed))
-                    v = -negamax(board, ss + 1, depth - 4, -probcut_beta, -probcut_beta + 1,
+                    v = -negamax<S>(board, ss + 1, depth - 4, -probcut_beta, -probcut_beta + 1,
                                  !cut_node);
                 board.unmakeMove(pm);
                 nnue::acc_unmake(*nn_);
@@ -889,7 +1072,8 @@ Value Worker::negamax(Board& board, Stack* ss, Depth depth, Value alpha, Value b
     ctx.tt_move     = tt_move;
     // MultiPV: search the current PV line's move first. Line 0 keeps the TT-probe
     // move, so the default search orders exactly as before.
-    if (root && pv_idx_ > 0) ctx.tt_move = root_moves_[static_cast<std::size_t>(pv_idx_)].move;
+    if (root && (S || pv_idx_ > 0))
+        ctx.tt_move = S && only_ != Move(Move::NO_MOVE) ? only_ : root_moves_[static_cast<std::size_t>(pv_idx_)].move;
     ctx.killer0     = ss->killers[0];
     ctx.killer1     = ss->killers[1];
     ctx.stm         = static_cast<int>(board.sideToMove());
@@ -919,10 +1103,10 @@ Value Worker::negamax(Board& board, Stack* ss, Depth depth, Value alpha, Value b
     // Per-move pruning bounds: they depend only on depth, improving and width_, which stay fixed
     // across this node's move loop, so they are computed once. (2 - improving) is 1 or 2: the
     // halving is the same integer division, without a runtime idiv per quiet move.
-    int lmp_limit = kLmpBase + kLmpMul * depth * depth / 16;
+    int lmp_limit = kLmpBase[S] + kLmpMul[S][cell] * depth * depth / 16;
     if (!improving) lmp_limit /= 2;
     lmp_limit += lmp_limit * width_ / 256;
-    int fut_margin = kFutilityBase + kFutilityPerDepth * depth;
+    int fut_margin = kFutilityBase[S] + kFutilityPerDepth[S][cell] * depth;
     fut_margin += fut_margin * width_ / 256;
 
     Move m;
@@ -931,12 +1115,13 @@ Value Worker::negamax(Board& board, Stack* ss, Depth depth, Value alpha, Value b
 
         // MultiPV: at the root skip the PV lines already found this iteration, before
         // they can count toward move_count.
-        if (root && pv_idx_ > 0) {
+        if (root && pv_idx_ > 0 && !(S && only_ != Move(Move::NO_MOVE))) {
             bool searched = false;
             for (int k = 0; k < pv_idx_; ++k)
                 if (root_moves_[static_cast<std::size_t>(k)].move == m) { searched = true; break; }
             if (searched) continue;
         }
+        if (S && root && only_ != Move(Move::NO_MOVE) && m != only_) continue;   // a line of the root sweep
         // `go searchmoves`: the root searches only the listed moves.
         if (root && root_restricted_ &&
             std::find(root_moves_.begin(), root_moves_.end(), m) == root_moves_.end())
@@ -966,15 +1151,15 @@ Value Worker::negamax(Board& board, Stack* ss, Depth depth, Value alpha, Value b
                 // Futility: static eval so far below alpha that a quiet move
                 // has no realistic chance of raising it. Width demands a
                 // proportionally deeper deficit before giving up on quiets.
-                if (!in_check && depth <= kFutilityMaxDepth &&
+                if (!in_check && depth <= kFutilityMaxDepth[S] &&
                     ss->static_eval + fut_margin <= alpha && !gives_check())
                     skip_quiets = true;
 
                 if (skip_quiets) continue;
 
                 // SEE: skip quiets that lose material badly (walking into a pawn).
-                if (depth <= kSeeGateMaxDepth &&
-                    !see::see_ge(board, m, -kSeeQuietMargin * depth))
+                if (depth <= kSeeGateMaxDepth[S] && kSeeQuietMargin[S] < kSeeNever &&
+                    !see::see_ge(board, m, -kSeeQuietMargin[S] * depth))
                     continue;
             } else {
                 // SEE: skip clearly losing captures at shallow depth.
@@ -982,11 +1167,11 @@ Value Worker::negamax(Board& board, Stack* ss, Depth depth, Value alpha, Value b
                 // threshold <= 0 -- see_ge is monotone in the threshold -- so only bad or
                 // unclassified captures pay for this SEE.
 #if defined(__ARM_NEON)
-                if (depth <= kSeeGateMaxDepth &&
+                if (depth <= kSeeGateMaxDepth[S] &&
 #else
-                if (depth <= kSeeGateMaxDepth && picker.last_see() <= 0 &&
+                if (depth <= kSeeGateMaxDepth[S] && picker.last_see() <= 0 &&
 #endif
-                    !see::see_ge(board, m, -kSeeCaptureMargin * depth))
+                    !see::see_ge(board, m, -kSeeCaptureMargin[S] * depth))
                     continue;
             }
         }
@@ -996,15 +1181,15 @@ Value Worker::negamax(Board& board, Stack* ss, Depth depth, Value alpha, Value b
         // reduced search that excludes it), extend it; if even the rest of the
         // moves beat beta, the node is a multicut fail-high.
         Depth extension = 0;
-        if (!root && depth >= kSingularMinDepth && m == tt_move &&
+        if (!root && depth >= kSingularMinDepth[S] && m == tt_move &&
             excluded == Move(Move::NO_MOVE) && probe.hit && !is_mate_score(tt_value) &&
             (static_cast<int>(tt_bound) & static_cast<int>(Bound::LOWER)) &&
             tt_depth >= depth - 3) {
-            const Value sing_beta  = tt_value - kSingularBetaMul * depth / 16;
+            const Value sing_beta  = tt_value - kSingularBetaMul[S] * depth / 16;
             const Depth sing_depth = (depth - 1) / 2;
 
             ss->excluded  = m;
-            const Value v = negamax(board, ss, sing_depth, sing_beta - 1, sing_beta, cut_node);
+            const Value v = negamax<S>(board, ss, sing_depth, sing_beta - 1, sing_beta, cut_node);
             ss->excluded  = Move(Move::NO_MOVE);
             ss->static_eval = eval_slot;  // the verification search reuses this slot
 
@@ -1027,7 +1212,11 @@ Value Worker::negamax(Board& board, Stack* ss, Depth depth, Value alpha, Value b
 
         // Resolve givesCheck on the PARENT position for every move that is actually
         // searched (the LMR term below runs after makeMove and must not re-query).
+#if SC_GC_LMR
+        const bool gives_check_now = depth >= 2 && move_count > 1 + (root ? 1 : 0) && gives_check();
+#else
         const bool gives_check_now = gives_check();
+#endif
         // D3: prefetch the child's TT cluster BEFORE the NNUE update so the accumulator
         // work hides the miss (issued after makeMove it led the probe by only a few ns).
         // child_key() is the child's key (inexact on en-passant / castling-rights moves:
@@ -1043,15 +1232,15 @@ Value Worker::negamax(Board& board, Stack* ss, Depth depth, Value alpha, Value b
 
         if (depth >= 2 && move_count > 1 + (root ? 1 : 0)) {
             // In 1/1024 ply until the truncation to whole plies below.
-            int r = kLmr[std::min<int>(depth, 63)][std::min(move_count, 63)];
-            r += kLmrNotImproving * !improving;
-            r += kLmrCutNode * cut_node;
-            r -= kLmrPvNode * pv_node;
-            r -= kLmrGivesCheck * gives_check_now;
+            int r = kLmr[S][std::min<int>(depth, 63)][std::min(move_count, 63)] + kLmrGate[S][cell];
+            r += kLmrNotImproving[S] * !improving;
+            r += kLmrCutNode[S] * cut_node;
+            r -= kLmrPvNode[S] * pv_node;
+            r -= kLmrGivesCheck[S] * gives_check_now;
             if (!quiet)
-                r -= kLmrTactical;  // reduce tactical moves less
+                r -= kLmrTactical[S];  // reduce tactical moves less
             else
-                r -= 1024 * std::clamp(picker.last_score() / kLmrHistDiv, -2, 2);  // history-informed
+                r -= 1024 * std::clamp(picker.last_score() / kLmrHistDiv[S], -2, 2);  // history-informed
 
             // Whole plies. Truncation toward zero differs from floor only for a negative sum,
             // and any r <= 0 searches at new_depth (the clamp below), so it cannot matter.
@@ -1064,17 +1253,17 @@ Value Worker::negamax(Board& board, Stack* ss, Depth depth, Value alpha, Value b
 
             const Depth d = std::clamp<Depth>(new_depth - r, 1, new_depth);
 
-            score = -negamax(board, ss + 1, d, -alpha - 1, -alpha, true);
+            score = -negamax<S>(board, ss + 1, d, -alpha - 1, -alpha, true);
             if (score > alpha && d < new_depth)
-                score = -negamax(board, ss + 1, new_depth, -alpha - 1, -alpha, !cut_node);
+                score = -negamax<S>(board, ss + 1, new_depth, -alpha - 1, -alpha, !cut_node);
         } else if (!pv_node || move_count > 1) {
-            score = -negamax(board, ss + 1, new_depth, -alpha - 1, -alpha, !cut_node);
+            score = -negamax<S>(board, ss + 1, new_depth, -alpha - 1, -alpha, !cut_node);
         }
 
         // Full-window search: first move of a PV node, or a scout fail-high
         // that needs an exact score.
         if (pv_node && (move_count == 1 || (score > alpha && (root || score < beta))))
-            score = -negamax(board, ss + 1, new_depth, -beta, -alpha, false);
+            score = -negamax<S>(board, ss + 1, new_depth, -beta, -alpha, false);
 
         board.unmakeMove(m);
         nnue::acc_unmake(*nn_);
@@ -1175,7 +1364,7 @@ Value Worker::negamax(Board& board, Stack* ss, Depth depth, Value alpha, Value b
                : in_check                        ? mated_in(ss->ply)
                                                  : VALUE_DRAW;
     } else if (best >= beta) {
-        update_stats(board, ss, best_move, depth, tried_quiets, n_quiets, tried_caps, n_caps);
+        update_stats<S>(board, ss, best_move, depth, tried_quiets, n_quiets, tried_caps, n_caps);
     }
 
     if (excluded == Move(Move::NO_MOVE)) {
@@ -1197,7 +1386,7 @@ Value Worker::negamax(Board& board, Stack* ss, Depth depth, Value alpha, Value b
             if (!in_check && !best_cap && ss->static_eval != VALUE_NONE &&
                 !is_mate_score(best) && (best > ss->static_eval) == have_best) {
                 int bonus = std::clamp((best - ss->static_eval) * depth *
-                                           (have_best ? kCorrUpdBest : kCorrUpdNoBest) / 1024,
+                                           (have_best ? kCorrUpdBest[S] : kCorrUpdNoBest[S]) / 1024,
                                        -HISTORY_MAX / 4, HISTORY_MAX / 4);
                 // Weight the update by how LEARNABLE this node's residual is, not by how large
                 // it is. Correction history can only absorb the part of R = search - static that
@@ -1234,11 +1423,12 @@ Value Worker::negamax(Board& board, Stack* ss, Depth depth, Value alpha, Value b
 
 // ---- History bookkeeping ----------------------------------------------------------
 
+template <int S>
 void Worker::update_stats(const Board& board, Stack* ss, Move best_move, Depth depth,
                           const Move* quiets, int quiet_count, const Move* captures,
                           int capture_count) {
-    const int bonus = std::min(kHistBonusMul * depth - kHistBonusSub, kHistBonusMax);
-    const int malus = bonus * kHistMalusScale / 1024;
+    const int bonus = std::min(kHistBonusMul[S] * depth - kHistBonusSub[S], kHistBonusMax[S]);
+    const int malus = bonus * kHistMalusScale[S] / 1024;
     const int stm   = static_cast<int>(board.sideToMove());
 
     // E6: the two continuation rows are fixed for this node; resolve them once instead
@@ -1288,9 +1478,18 @@ void Worker::update_stats(const Board& board, Stack* ss, Move best_move, Depth d
 
 // ---- Iterative deepening ----------------------------------------------------------
 
+Value Worker::search_root(Board& board, Stack* ss, Depth depth, Value alpha, Value beta) {
+    switch (pool_.mode_) {
+        case kModeSolver: return negamax<kModeSolver>(board, ss, depth, alpha, beta, false);
+        case kModeDeep:   return negamax<kModeDeep>(board, ss, depth, alpha, beta, false);
+        default:          return negamax<kModeNormal>(board, ss, depth, alpha, beta, false);
+    }
+}
+
 void Worker::think() {
     const bool main_worker = (id_ == 0);
 
+    const int S = pool_.mode_;  // which set of search constants
     Board board = pool_.root_;  // search mutates via make/unmake, so work on a copy
 
     // While pondering, the bestmove is held until ponderhit or stop: the GUI expects it only
@@ -1299,7 +1498,11 @@ void Worker::think() {
     // analysis must never answer unasked.
     const auto hold_bestmove = [this] {
         while ((pool_.pondering_.load(std::memory_order_acquire) || pool_.limits_.infinite) &&
-               !pool_.stop_.load(std::memory_order_acquire))
+               !pool_.stop_.load(std::memory_order_acquire)
+#if SC_STOP_D1
+               && !pool_.stop_req_.load(std::memory_order_acquire)
+#endif
+               )
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
     };
 
@@ -1354,7 +1557,80 @@ void Worker::think() {
     Move  prev_best  = Move(Move::NO_MOVE);
     int   stable     = 0;  // consecutive completed iterations with the same best move
 
-    for (Depth d = 1; d <= max_depth; ++d) {
+    // ---- Root sweep (SolverMode) ----
+    // Every root move is searched on its own, full window, a ply deeper each round. The workers draw (depth, move)
+    // tasks from one queue in the pool, so no two search the same one, and share the results.
+    auto&       sw      = pool_.sweep_;
+    const int   n_root  = static_cast<int>(root_moves_.size());
+    const Depth sweep_to =
+        n_root > 1 ? std::min<Depth>(max_depth, pool_.budget_.use_clock ? kRootSweepDepth[S] : kRootSweepInfinite[S]) : 0;
+    if (sweep_to > 0) {
+        std::lock_guard<std::mutex> lk(sw.mu);
+        if (sw.moves.empty()) {   // the first worker here fills the table; every worker has the same order
+            sw.moves = root_moves_;
+            sw.depth.assign(root_moves_.size(), 0);
+        }
+    }
+    // Search the next task of at most `limit` plies. 1: done, 0: none left, -1: stopped.
+    const auto sweep_task = [&](Depth limit) -> int {
+        int t = sw.next.load(std::memory_order_relaxed);
+        do {
+            if (t >= limit * n_root) return 0;
+        } while (!sw.next.compare_exchange_weak(t, t + 1, std::memory_order_relaxed));
+        const std::size_t i  = static_cast<std::size_t>(t % n_root);
+        const Depth       sd = t / n_root + 1;
+        Move              m;
+        Value             centre;
+        {
+            std::lock_guard<std::mutex> lk(sw.mu);
+            m      = sw.moves[i].move;
+            centre = sw.depth[i] > 0 ? sw.moves[i].score : -VALUE_INFINITE;
+        }
+        RootMove got = root_moves_[0];
+        if (!search_alone(board, ss, m, sd, centre, got)) return -1;
+        std::lock_guard<std::mutex> lk(sw.mu);
+        if (sd > sw.depth[i]) {
+            sw.moves[i] = got;
+            sw.depth[i] = sd;
+        }
+        return 1;
+    };
+    // The line now in front becomes the result so far.
+    const auto adopt_front = [&](Depth depth) {
+        best_move_ = root_moves_[0].move;
+        prev_score = root_moves_[0].score;
+        if (!main_worker) return;
+        ponder_move_ = (root_moves_[0].pv_len >= 2) ? root_moves_[0].pv[1] : Move(Move::NO_MOVE);
+        report_multipv(depth);
+    };
+
+    // DeepAnalysisMode: a fixed time per move, as a GUI's game analysis gives it, is searched the same way.
+    const bool rounds = n_root > 1 && ((S && pool_.limits_.infinite) || (S == kModeDeep && pool_.limits_.movetime > 0));
+    if (rounds) prev_score = solve_infinite(board, ss, max_depth);
+
+    for (Depth d = 1; !rounds && d <= max_depth; ++d) {
+        if (S && d == 2 && sweep_to >= 2) {   // after depth 1, so there is always a move to play
+            Depth loaded = 1;
+            while (!pool_.stop_.load(std::memory_order_relaxed) && loaded < sweep_to) {
+                const int did = sweep_task(sweep_to);
+                if (did < 0) break;
+                if (did == 0) {   // the last tasks are with other workers
+                    if (main_worker && poll_limits()) break;
+                    std::this_thread::sleep_for(std::chrono::microseconds(200));
+                }
+                std::lock_guard<std::mutex> lk(sw.mu);
+                const Depth all = *std::min_element(sw.depth.begin(), sw.depth.end());
+                if (all <= loaded) continue;
+                loaded      = std::min(all, sweep_to);
+                root_moves_ = sw.moves;
+                std::stable_sort(root_moves_.begin(), root_moves_.end());
+                completed_ = loaded;
+                adopt_front(loaded);
+            }
+            if (loaded < sweep_to) break;   // stopped
+            d = sweep_to;
+            continue;
+        }
         // Lazy SMP depth staggering: odd-numbered helpers skip even depths, so
         // half the pool runs ahead and seeds the shared TT from above while
         // the rest (and the main worker) fill it in order.
@@ -1387,7 +1663,7 @@ void Worker::think() {
             // MultiPV 1 the centre is exactly the old prev_score: line 0's score after
             // the sort is the returned fail-soft best.
             const Value centre = root_moves_[static_cast<std::size_t>(pv_idx_)].prev_score;
-            Value delta = kAspirationDelta;
+            Value delta = kAspirationDelta[S];
             Value alpha = -VALUE_INFINITE, beta = VALUE_INFINITE;
             if (d >= 4 && centre != -VALUE_INFINITE) {
                 alpha = std::max<Value>(centre - delta, -VALUE_INFINITE);
@@ -1396,7 +1672,7 @@ void Worker::think() {
 
             Value v;
             while (true) {
-                v = negamax(board, ss, d, alpha, beta, false);
+                v = search_root(board, ss, d, alpha, beta);
                 // Bring this line's best to the front of the unsearched tail. Stable, so
                 // every other root move keeps its order.
                 std::stable_sort(root_moves_.begin() + pv_idx_, root_moves_.end());
@@ -1491,27 +1767,30 @@ void Worker::think() {
         prev_best = best_move_;
 
         // ---- Search width for the next iteration ----
-        if (kBreadthMax > 0) {
+        if (kBreadthMax[S] > 0) {
             int width = 0;
             if (d >= kBreadthMinDepth && !is_mate_score(score) &&
                 root_second_ > -VALUE_INFINITE) {
-                const int wg = std::max<Value>(0, kBreadthGapRange -
+                const int wg = std::max<Value>(0, kBreadthGapRange[S] -
                                                       std::max<Value>(0, score - root_second_));
-                const int ws = std::max<Value>(0, kBreadthScoreRange - std::abs(score));
-                width        = kBreadthMax * wg * ws /
-                        (kBreadthGapRange * kBreadthScoreRange);
+                const int ws = std::max<Value>(0, kBreadthScoreRange[S] - std::abs(score));
+                width        = kBreadthMax[S] * wg * ws /
+                        (kBreadthGapRange[S] * kBreadthScoreRange[S]);
             }
             const int old = pool_.width_.load(std::memory_order_relaxed);
             if (width != old) {
                 pool_.width_.store(width, std::memory_order_relaxed);
                 // Log only meaningful shifts, not every wobble.
                 if (!g_gen_silent && ((width == 0) != (old == 0) || std::abs(width - old) >= 32))
-                    sync_cout << "info string search width " << width << "/" << kBreadthMax
+                    sync_cout << "info string search width " << width << "/" << kBreadthMax[S]
                               << sync_endl;
             }
         }
 
         // ---- Between-iteration stop conditions (main worker only) ----
+#if SC_STOP_D1
+        if (pool_.stop_req_.load(std::memory_order_acquire)) break;   // a `stop` that waited for depth 1
+#endif
         if (pool_.limits_.nodes && pool_.total_nodes() >= pool_.limits_.nodes) break;
         // `go mate N`: done once the best line mates within N moves.
         if (pool_.limits_.mate > 0 && score >= VALUE_MATE_IN_MAX_PLY &&
@@ -1574,7 +1853,7 @@ void Worker::think() {
             // essentially never changes the move. Never applies to fixed
             // movetime/depth or analysis (use_clock is false for those), so it
             // can't affect depth-limited tests.
-            if (d >= kGameDepthCap && stable >= kGameCapStable &&
+            if (!S && kGameDepthCap > 0 && d >= kGameDepthCap && stable >= kGameCapStable &&
                 std::abs(score) <= kGameCapMargin)
                 break;
         }
@@ -1612,6 +1891,331 @@ void Worker::think() {
         pool_.stop_.store(true, std::memory_order_release);
         pool_.searching_.store(false, std::memory_order_release);
     }
+}
+
+// ---- SolverMode: root moves one at a time ---------------------------------------
+
+// Search root move m alone to depth sd, full window, aspirated around `centre`. False: stopped, `got` untouched.
+bool Worker::search_alone(Board& board, Stack* ss, Move m, Depth sd, Value centre, RootMove& got) {
+    nnue::acc_reset(*nn_, board);
+    width_ = pool_.width_.load(std::memory_order_relaxed);
+    for (int k = 0; k < PASS_N; ++k) pass_[k] = g_pass[k].load(std::memory_order_relaxed);
+    const auto     it   = std::find(root_moves_.begin(), root_moves_.end(), m);
+    const RootMove keep = *it;
+    only_               = m;
+    pv_idx_             = 1;   // not line 0: the root's hash entry, effort shares and best move stay as they are
+    seldepth_           = 0;
+    Value delta = kAspirationDelta[pool_.mode_], alpha = -VALUE_INFINITE, beta = VALUE_INFINITE;
+    if (sd >= 4 && centre != -VALUE_INFINITE) {
+        alpha = std::max<Value>(centre - delta, -VALUE_INFINITE);
+        beta  = std::min<Value>(centre + delta, VALUE_INFINITE);
+    }
+    while (true) {
+        const Value v = search_root(board, ss, sd, alpha, beta);
+        if (pool_.stop_.load(std::memory_order_relaxed)) break;
+        if (v <= alpha) {
+            beta  = (alpha + beta) / 2;
+            alpha = std::max<Value>(v - delta, -VALUE_INFINITE);
+        } else if (v >= beta) {
+            beta = std::min<Value>(v + delta, VALUE_INFINITE);
+        } else {
+            break;
+        }
+        delta += delta / 2;
+    }
+    const bool done = !pool_.stop_.load(std::memory_order_relaxed);
+    if (done) {
+        got          = *it;
+        got.seldepth = seldepth_;
+    }
+    *it     = keep;
+    pv_idx_ = 0;
+    only_   = Move(Move::NO_MOVE);
+    return done;
+}
+
+// `go infinite` with SolverMode or DeepAnalysisMode on, and the latter's `go movetime`. The search starts over in rounds, hash and histories kept, each round about twice
+// as long as the last: a move that a deep search left behind is seen afresh from depth 1 with the hash full. A round:
+//   sweep   every root move alone to kRootSweepInfinite, the workers sharing the (depth, move) tasks;
+//   others  all workers together on one move at a time, from depth 1: half of the time for the three moves that leave
+//           the fewest replies, 30% for the best three behind the published lines, the rest for all of them in turn;
+//   lines   the normal search of the requested lines, for as long as `others` took.
+// What the GUI sees never goes back: a line is published when it is as deep as the last one, or clearly better.
+// The parts end by the stop flag, exactly as a search does; turn() is where the workers meet and the main worker,
+// alone, tells a real stop from the end of a part and sets up the next. Returns the published score.
+Value Worker::solve_infinite(Board& board, Stack* ss, Depth max_depth) {
+    const bool  main_worker = (id_ == 0);
+    auto&       sw          = pool_.sweep_;
+    const int   n_root      = static_cast<int>(root_moves_.size());
+    const Depth sweep_to    = std::min<Depth>(max_depth, kRootSweepInfinite[pool_.mode_]);
+    const auto  ms          = [this] { return elapsed_ms(pool_.start_time_.load(std::memory_order_relaxed)); };
+    const auto  stopped     = [this] { return pool_.stop_.load(std::memory_order_relaxed); };
+    const auto  raise       = [this] { pool_.stop_.store(true, std::memory_order_relaxed); };
+    const auto  won         = [](const RootMove& r) { return r.score >= VALUE_MATE_IN_MAX_PLY; };
+
+    std::vector<RootMove> pub;   // main worker: the lines as last published
+    Depth                 pub_depth = 0;
+    const auto publish = [&](Depth d) {
+        pub          = root_moves_;
+        pub_depth    = d;
+        best_move_   = pub[0].move;
+        ponder_move_ = (pub[0].pv_len >= 2) ? pub[0].pv[1] : Move(Move::NO_MOVE);
+        report_multipv(d);
+    };
+
+    const auto turn = [&](auto&& prepare) -> bool {
+        if (main_worker) raise();
+        sw.sync(static_cast<int>(pool_.workers_.size()));
+        if (main_worker) {
+            sw.cut_ms.store(0, std::memory_order_relaxed);
+#if SC_STOP_D1
+            if (pool_.stop_req_.load(std::memory_order_acquire)) sw.quit = true;
+#endif
+            if (pool_.limits_.nodes && pool_.total_nodes() >= pool_.limits_.nodes) sw.quit = true;
+            if (pool_.budget_.use_clock && !pool_.pondering_.load(std::memory_order_acquire) && ms() >= pool_.budget_.hard_ms)
+                sw.quit = true;
+            if (!sw.quit) {
+                prepare();
+                pool_.stop_.store(false, std::memory_order_release);
+            }
+        }
+        sw.sync(static_cast<int>(pool_.workers_.size()));
+        return !sw.quit;
+    };
+
+    // One iteration of the requested lines. False: stopped, root_moves_ as it was.
+    const auto iterate = [&](Depth d) -> bool {
+        const std::vector<RootMove> before = root_moves_;
+        nnue::acc_reset(*nn_, board);
+        width_ = pool_.width_.load(std::memory_order_relaxed);
+        for (int k = 0; k < PASS_N; ++k) pass_[k] = g_pass[k].load(std::memory_order_relaxed);
+        for (std::size_t i = 0; i < root_moves_.size(); ++i) {
+            RootMove& rm        = root_moves_[i];
+            rm.prev_score       = rm.score;
+            rm.prev_pv          = rm.pv;
+            rm.prev_pv_len      = rm.pv_len;
+            rm.prev_score_exact = static_cast<int>(i) < multipv_;
+        }
+        for (pv_idx_ = 0; pv_idx_ < multipv_; ++pv_idx_) {
+            seldepth_          = 0;
+            const auto  tail   = root_moves_.begin() + pv_idx_;
+            const Value centre = tail->prev_score;
+            Value       delta  = kAspirationDelta[pool_.mode_], alpha = -VALUE_INFINITE, beta = VALUE_INFINITE;
+            if (d >= 4 && centre != -VALUE_INFINITE) {
+                alpha = std::max<Value>(centre - delta, -VALUE_INFINITE);
+                beta  = std::min<Value>(centre + delta, VALUE_INFINITE);
+            }
+            while (true) {
+                const Value v = search_root(board, ss, d, alpha, beta);
+                std::stable_sort(tail, root_moves_.end());
+                if (stopped()) {
+                    root_moves_ = before;
+                    pv_idx_     = 0;
+                    return false;
+                }
+                if (v <= alpha) {
+                    beta  = (alpha + beta) / 2;
+                    alpha = std::max<Value>(v - delta, -VALUE_INFINITE);
+                } else if (v >= beta) {
+                    beta = std::min<Value>(v + delta, VALUE_INFINITE);
+                } else {
+                    break;
+                }
+                delta += delta / 2;
+            }
+            tail->seldepth = seldepth_;
+            std::stable_sort(root_moves_.begin(), tail + 1);
+        }
+        pv_idx_ = 0;
+        return true;
+    };
+
+    // Depth 1 first, so there is always a move to play; no stop is taken before it.
+    if (iterate(1) && main_worker) publish(1);
+    completed_ = 1;
+
+    std::int64_t round_t0 = 0;
+    const auto   new_round = [&] {
+        round_t0 = ms();
+        if (sw.round > 0) {   // what a new `go` does
+            pool_.tt_.new_search();
+            pool_.width_.store(0, std::memory_order_relaxed);
+        }
+        sw.moves = pub;
+        for (RootMove& rm : sw.moves) rm.score = -VALUE_INFINITE;
+        sw.depth.assign(sw.moves.size(), 0);
+        sw.win = false;
+        sw.next.store(0, std::memory_order_relaxed);
+    };
+    const auto store = [&](const RootMove& got, Depth sd) {
+        std::lock_guard<std::mutex> lk(sw.mu);
+        const auto i = static_cast<std::size_t>(std::find(sw.moves.begin(), sw.moves.end(), got.move) - sw.moves.begin());
+        if (won(sw.moves[i]) ? got.score > sw.moves[i].score : (sd > sw.depth[i] || won(got))) {
+            sw.moves[i] = got;
+            sw.depth[i] = sd;
+        }
+    };
+
+    for (bool go = turn(new_round); go; go = turn(new_round)) {
+        // ---- sweep ----
+        Depth loaded = 0;
+        while (!stopped()) {
+            int t = sw.next.load(std::memory_order_relaxed);
+            while (t < sweep_to * n_root && !sw.next.compare_exchange_weak(t, t + 1, std::memory_order_relaxed)) {}
+            const bool task = t < sweep_to * n_root;
+            if (task) {
+                const std::size_t i  = static_cast<std::size_t>(t % n_root);
+                const Depth       sd = t / n_root + 1;
+                RootMove          got = root_moves_[0];
+                Move              m;
+                Value             centre;
+                {
+                    std::lock_guard<std::mutex> lk(sw.mu);
+                    m      = sw.moves[i].move;
+                    centre = sw.moves[i].score;
+                }
+                if (!search_alone(board, ss, m, sd, centre, got)) break;
+                store(got, sd);
+            } else if (!main_worker) {
+                break;
+            } else if (poll_limits()) {
+                break;
+            }
+            if (!main_worker) continue;
+            Depth all;
+            {
+                std::lock_guard<std::mutex> lk(sw.mu);
+                all = *std::min_element(sw.depth.begin(), sw.depth.end());
+                if (all > loaded && sw.round == 0) {
+                    root_moves_ = sw.moves;
+                    std::stable_sort(root_moves_.begin(), root_moves_.end());
+                }
+            }
+            if (all > loaded && sw.round == 0) publish(all);
+            loaded = std::max(loaded, all);
+            if (loaded >= sweep_to) break;
+            if (!task) std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+
+        // ---- others ----
+        std::int64_t budget = 0;
+        const auto   plan   = [&] {
+            budget = std::max(kRoundMs << std::min(sw.round, kRoundCap), ms() - round_t0);
+            std::vector<RootMove> rest;
+            for (const RootMove& rm : sw.moves) {
+                sw.win = sw.win || won(rm);
+                if (std::find(pub.begin(), pub.begin() + multipv_, rm.move) == pub.begin() + multipv_) rest.push_back(rm);
+            }
+            std::stable_sort(rest.begin(), rest.end(), [](const RootMove& a, const RootMove& b) { return a.score > b.score; });
+            sw.slots.clear();
+            if (sw.win || won(pub[0])) return;
+            // A move that leaves few replies can win by force from a score that looks lost, and shows it only deep down:
+            // the three with the fewest get the largest shares, then the three with the best scores, then all.
+            std::vector<std::pair<int, Move>> forcing;
+            for (const RootMove& rm : rest) {
+                Board           after = board;
+                chess::Movelist replies;
+                after.makeMove(rm.move);
+                chess::movegen::legalmoves(replies, after);
+                forcing.emplace_back(static_cast<int>(replies.size()), rm.move);
+            }
+            std::stable_sort(forcing.begin(), forcing.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            const auto give = [&](Move m, std::int64_t t) {
+                for (auto& slot : sw.slots)
+                    if (slot.first == m) {
+                        slot.second += t;
+                        return;
+                    }
+                sw.slots.emplace_back(m, t);
+            };
+            constexpr int few[3] = {22, 16, 12}, best[3] = {16, 9, 5};   // percent of the budget
+            for (std::size_t k = 0; k < rest.size() && k < 3; ++k) give(forcing[k].second, budget * few[k] / 100);
+            for (std::size_t k = 0; k < rest.size() && k < 3; ++k) give(rest[k].move, budget * best[k] / 100);
+            for (const RootMove& rm : rest)
+                give(rm.move, std::max<std::int64_t>(5, budget / 5 / static_cast<std::int64_t>(rest.size())));
+        };
+        if (!turn(plan)) break;
+        bool quit = false;
+        for (std::size_t k = 0; k < sw.slots.size() && !sw.win; ++k) {
+            const auto [m, slot_ms] = sw.slots[k];
+            if (!turn([&, t = slot_ms] { sw.cut_ms.store(ms() + t, std::memory_order_relaxed); })) {
+                quit = true;
+                break;
+            }
+            RootMove got    = root_moves_[0];
+            Value    centre = -VALUE_INFINITE;
+            for (Depth sd = 1; sd <= max_depth; ++sd) {
+                if (!main_worker && (id_ & 1) && (sd & 1) == 0) continue;
+                if (!search_alone(board, ss, m, sd, centre, got)) break;
+                centre = got.score;
+                store(got, sd);
+                if (won(got)) {
+                    raise();
+                    break;
+                }
+            }
+            if (!turn([&] {
+                    for (const RootMove& rm : sw.moves) sw.win = sw.win || won(rm);
+                })) {
+                quit = true;
+                break;
+            }
+        }
+        if (quit) break;
+
+        // ---- lines ----
+        if (!turn([&] {
+                // In front: the published best, or the move whose result here beats it.
+                std::vector<RootMove> order = sw.moves;
+                std::stable_sort(order.begin(), order.end(), [](const RootMove& a, const RootMove& b) { return a.score > b.score; });
+                const bool better = won(pub[0]) ? order[0].score > pub[0].score : order[0].score > pub[0].score + kSweepMargin;
+                if (!better) {
+                    const auto it = std::find(order.begin(), order.end(), pub[0].move);
+                    *it           = pub[0];
+                    std::rotate(order.begin(), it, it + 1);
+                } else if (won(order[0])) {
+                    const auto at = std::find(sw.moves.begin(), sw.moves.end(), order[0].move) - sw.moves.begin();
+                    root_moves_   = order;
+                    publish(std::max(sw.depth[static_cast<std::size_t>(at)], Depth{1}));
+                }
+                sw.order = order;
+                if (!won(order[0])) sw.cut_ms.store(ms() + budget, std::memory_order_relaxed);
+            }))
+            break;
+        root_moves_ = sw.order;
+        bool ended  = true;
+        for (Depth d = std::min<Depth>(sweep_to + 1, max_depth); d <= max_depth; ++d) {
+            if (!main_worker && (id_ & 1) && (d & 1) == 0 && d < max_depth) continue;
+            if (!iterate(d)) {
+                ended = false;
+                break;
+            }
+            if (!main_worker) continue;
+            const RootMove& top = root_moves_[0];
+            if (d >= pub_depth || (won(pub[0]) ? top.score > pub[0].score : (won(top) || top.score > pub[0].score + kSweepMargin)))
+                publish(d);
+            if (won(top)) sw.cut_ms.store(0, std::memory_order_relaxed);   // nothing left to look for elsewhere
+            int width = 0;
+            if (kBreadthMax[pool_.mode_] > 0 && !is_mate_score(top.score) && root_second_ > -VALUE_INFINITE) {
+                const int wg = std::max<Value>(0, kBreadthGapRange[pool_.mode_] - std::max<Value>(0, top.score - root_second_));
+                const int wl = std::max<Value>(0, kBreadthScoreRange[pool_.mode_] - std::abs(top.score));
+                width        = kBreadthMax[pool_.mode_] * wg * wl / (kBreadthGapRange[pool_.mode_] * kBreadthScoreRange[pool_.mode_]);
+            }
+            pool_.width_.store(width, std::memory_order_relaxed);
+        }
+        // Searched out: nothing changes any more, wait for `stop` with the published line.
+        if (!turn([&] {
+                ++sw.round;
+                if (ended) sw.done = true;
+            }))
+            break;
+        if (sw.done) break;
+    }
+    if (!main_worker) return VALUE_ZERO;
+    root_moves_ = pub;
+    completed_  = pub_depth;
+    best_move_  = pub[0].move;
+    return pub[0].score;
 }
 
 // ---- Reporting ----------------------------------------------------------------

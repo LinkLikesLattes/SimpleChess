@@ -35,7 +35,9 @@
 namespace engine::nnue {
 namespace {
 std::mutex             g_lp_mu;
-std::unordered_set<void*>& g_lp_set() { static std::unordered_set<void*> s; return s; }
+// Never destroyed: the nets and the eval cache free through it from their own static destructors, which can run after
+// a function-local static made on first use (an access violation on every `quit` with large pages in use).
+std::unordered_set<void*>& g_lp_set() { static auto* s = new std::unordered_set<void*>; return *s; }
 bool sc_enable_lock_pages_nnue() {
     HANDLE tok = nullptr;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok))
@@ -76,7 +78,9 @@ bool sc_nnue_large_free(void* p) {
 namespace engine::nnue {
 
 Tables   g_tab;
+#if !SC_V4   // a V4 build keeps its net in nnue_v4.cpp
 Net      g_net;
+#endif
 unsigned g_net_gen = 0;
 #if SC_NNUE_PROBES
 #define SC_PROBE_DEF(type, name, init) type name = init;
@@ -275,6 +279,8 @@ std::shared_ptr<const std::int32_t> fx_share_map([[maybe_unused]] const std::vec
 #endif
 }
 
+#if !SC_V4   // the SCN4 / SCN5 loader; a V4 build loads .scnnue / .scnnuefl in nnue_v4.cpp
+
 namespace {
 
 template <class Vec>   // std::vector<float> or the 64-B-aligned WVec<float> (G3)
@@ -319,7 +325,10 @@ static bool load_stream(std::istream& f) {
     std::uint32_t hdr[5];
     f.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
     if (!f) return false;
-    if ((is_scn4 && hdr[0] != 4) || (is_scn5 && hdr[0] != 5)) return false;  // version
+    // Version: SCN4 = 4; SCN5 = 5 (L1 x QB for every output) or 6 (one L1 scale per output, stored
+    // after the L1 weights). Engines from before version 6 refuse a version-6 file.
+    if ((is_scn4 && hdr[0] != 4) || (is_scn5 && hdr[0] != 5 && hdr[0] != 6)) return false;
+    const bool l1_scaled = is_scn5 && hdr[0] == 6;
 
     Net n;
     n.quant = is_scn5;
@@ -349,6 +358,7 @@ static bool load_stream(std::istream& f) {
     const std::uint32_t TI = static_cast<std::uint32_t>(n.total_inputs);
 
     bool ok;
+    std::vector<float> l1_scale;   // version 6: the L1 scale of each output [bucket*L2 + o]
     if (is_scn4) {
         ok = read_arr(f, n.l0w, TI * HL)
           && read_arr(f, n.l0b, HL)
@@ -362,6 +372,7 @@ static bool load_stream(std::istream& f) {
         ok = read_i8(f, n.l0w_i8, TI * HL)
           && read_i16(f, n.l0b_i, HL)
           && read_i8(f, n.l1w_i, OB * L2 * HL)
+          && (!l1_scaled || read_arr(f, l1_scale, OB * L2))
           && read_arr(f, n.l1b, OB * L2)
           && read_arr(f, n.l2w, OB * 32u * L2)
           && read_arr(f, n.l2b, OB * 32u)
@@ -372,6 +383,15 @@ static bool load_stream(std::istream& f) {
 
     if (n.quant) {  // transpose L1 to [bucket*L2 + o][HL] (HL contiguous) for sdot
         const std::size_t OBL2 = static_cast<std::size_t>(OB) * L2;
+        // L1 dequantise divisors. Version 5: float(QA) * QB, the exact constant the eval divided by
+        // before version 6 existed, so version-5 nets evaluate bit-identically. Version 6: QA x the
+        // file's scale, which must be finite and positive.
+        n.l1_deq.assign(OBL2, float(QA) * QB);
+        if (l1_scaled)
+            for (std::size_t j = 0; j < OBL2; ++j) {
+                if (!std::isfinite(l1_scale[j]) || !(l1_scale[j] > 0.0f)) return false;
+                n.l1_deq[j] = float(QA) * l1_scale[j];
+            }
         n.l1w_dot.resize(OBL2 * HL);
         for (std::uint32_t bkt = 0; bkt < OB; ++bkt)
             for (std::uint32_t o = 0; o < L2; ++o)
@@ -440,6 +460,12 @@ static bool load_stream(std::istream& f) {
 }
 
 bool load(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    return load_stream(f);
+}
+
+bool load(const std::filesystem::path& path) {
     std::ifstream f(path, std::ios::binary);
     if (!f) return false;
     return load_stream(f);
@@ -527,5 +553,7 @@ void permute_neurons(Net& n) {
                     n.l1w_sp[((static_cast<std::size_t>(bkt) * nch + k) * L2 + o) * 4 + t] =
                         n.l1w_dot[(static_cast<std::size_t>(bkt) * L2 + o) * hl + 4 * k + t];
 }
+
+#endif  // !SC_V4
 
 }  // namespace engine::nnue

@@ -2056,7 +2056,13 @@ class Board {
      * @tparam EXACT
      * @param move
      */
-    template <bool EXACT = false>
+    // SimpleChess local fix (2026-12-11; upstream 0.9.4 defaults EXACT to false): by default the en-passant
+    // square, and its file in the key, is recorded only when the enemy can legally capture, as setFen() and
+    // zobristAfter() already do. With EXACT false a double push beside an enemy pawn always set it, even when that
+    // pawn was pinned or the capture left its king in check, so one position had one key reached by the move and
+    // another from its FEN or on its next occurrence: isRepetition() missed occurrences and getFen() wrote an
+    // en-passant square no move could use. makeMove<false> keeps upstream's rule.
+    template <bool EXACT = true>
     void makeMove(const Move move) {
         const auto capture  = at(move.to()) != Piece::NONE && move.typeOf() != Move::CASTLING;
         const auto captured = at(move.to());

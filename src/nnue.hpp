@@ -15,10 +15,22 @@
 // -----------------------------------------------------------------------------
 
 #include <cstddef>
+#include <filesystem>
 #include <memory>
 #include <string>
 
 #include "types.hpp"
+
+// SC_V4 = 1: the SCNNUEv4 network (src/nnue_v4.cpp; nets SCNNUEv4-<date>.scnnue, float .scnnuefl) in place of
+// the one described above. Default: on from engine major 4 (the VERSION file), so a 4.x build cannot load a
+// 3.x net or the reverse; `make V4=1` / `make V4=0` choose explicitly. The interface below is the same for both.
+#ifndef SC_V4
+#if defined(SC_NET_MAJOR) && SC_NET_MAJOR >= 4
+#define SC_V4 1
+#else
+#define SC_V4 0
+#endif
+#endif
 
 namespace engine::nnue {
 
@@ -27,6 +39,9 @@ namespace engine::nnue {
 // hand-crafted-eval fallback in 3.0.0: startup aborts if no net can be loaded at
 // all, so once running, a net is always present.
 bool load(const std::string& path);
+// The same by path: on Windows the file is opened by its wide name, so a folder named outside the ANSI
+// code page works.
+bool load(const std::filesystem::path& path);
 
 // Same loader over an in-memory image of a net file (the embedded net, embed_net.hpp).
 bool load_memory(const void* data, std::size_t size);

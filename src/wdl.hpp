@@ -13,7 +13,7 @@
 //
 // Display only: nothing here feeds the search. The reported cp is the raw internal score unless the
 // model was emitted with kNormalizeCp (normalized_cp below: 100 cp = a 50% win chance at the root's
-// material); the win/draw/loss shares are always computed from the raw score.
+// material, bent around that point); the win/draw/loss shares are always computed from the raw score.
 // Mates, tablebase results and 50-move-downgraded mates are decisive (1000 0 0 / 0 0 1000).
 #include <algorithm>
 #include <cmath>
@@ -68,38 +68,43 @@ static_assert(wdl_detail::model_positive(), "wdl_model.hpp: a(m) and b(m) must b
     return {w, 1000 - w - l, l};
 }
 
-// Reported cp, normalized: v * 100 / a(material), a being the score the model gives a 50% win chance,
-// so a reported 100 is a 50% win at the root's material. Rounded half away from zero; decisive scores
-// (the tablebase band; mates print as mate) pass through. -DSC_CP_NORM=0/1 overrides the model's flag.
+// Reported cp, normalized: 100 * r^g with r = |v| / a(material), the sign of v kept. a being the score the
+// model gives a 50% win chance, a reported 100 is a 50% win at the root's material whatever g is. g bends the
+// scale around that point: it is set by what twice a(m) shows as, T(m) = 2^g (2.00 = a straight line), chosen by
+// hand at three material counts, linear between them and constant outside. Above 2 a small advantage shows
+// smaller and a winning one larger; below 2 the reverse. Rounded half away from zero and kept below the
+// decisive scores, which pass through (the tablebase band; mates print as mate). -DSC_CP_NORM=0/1 overrides
+// the model's flag.
 #ifdef SC_CP_NORM
 inline constexpr bool kCpNorm = SC_CP_NORM != 0;
 #else
 inline constexpr bool kCpNorm = wdl_model::kNormalizeCp;
 #endif
 
-[[nodiscard]] constexpr int normalized_cp(Value v, int material) noexcept {
-    if (v >= kWdlDecisive || v <= -kWdlDecisive) return v;
-    const double q = 100.0 * v / wdl_detail::horner(wdl_model::kA, wdl_detail::x_of(material));
-    return static_cast<int>(q < 0 ? q - 0.5 : q + 0.5);
-}
+struct CpBend {
+    int    material;
+    double twice;   // what 2 * a(material) is reported as, in units of a(material) = 1.00
+};
+inline constexpr CpBend kCpBend[3] = {{20, 2.60}, {58, 2.05}, {78, 1.85}};   // endgame, middlegame, all pieces
 
-namespace wdl_detail {
-// The definition holds on the whole clamp range: the internal score nearest a(m) reports exactly 100
-// (when a >= 100, an internal cp moves the report by at most one).
-constexpr bool normalization_anchored() noexcept {
-    for (int m = wdl_model::kMaterialLo; m <= wdl_model::kMaterialHi; ++m) {
-        const double a = horner(wdl_model::kA, x_of(m));
-        if (a < 100.0) continue;
-        const Value va = static_cast<Value>(a + 0.5);
-        if (normalized_cp(va, m) != 100 || normalized_cp(-va, m) != -100) return false;
+[[nodiscard]] constexpr double cp_twice(int material) noexcept {
+    if (material <= kCpBend[0].material) return kCpBend[0].twice;
+    for (int i = 1; i < 3; ++i) {
+        const CpBend &p = kCpBend[i - 1], &q = kCpBend[i];
+        if (material <= q.material)
+            return p.twice + (q.twice - p.twice) * (material - p.material) / (q.material - p.material);
     }
-    return true;
+    return kCpBend[2].twice;
 }
-}  // namespace wdl_detail
+static_assert(cp_twice(0) == 2.60 && cp_twice(20) == 2.60 && cp_twice(58) == 2.05 && cp_twice(78) == 1.85 &&
+              cp_twice(103) == 1.85);
 
-static_assert(wdl_detail::normalization_anchored(), "wdl_model.hpp: a(m) must report as 100 cp");
-static_assert(normalized_cp(VALUE_TB_WIN_IN_MAX_PLY - 1, 40) == VALUE_TB_WIN_IN_MAX_PLY - 1);
-static_assert(normalized_cp(0, 40) == 0);
+[[nodiscard]] inline int normalized_cp(Value v, int material) noexcept {
+    if (v >= kWdlDecisive || v <= -kWdlDecisive) return v;
+    const double r = std::abs(static_cast<double>(v)) / wdl_detail::horner(wdl_model::kA, wdl_detail::x_of(material));
+    const double q = std::min(100.0 * std::pow(r, std::log2(cp_twice(material))) + 0.5, kWdlDecisive - 1.0);
+    return v < 0 ? -static_cast<int>(q) : static_cast<int>(q);
+}
 
 static_assert(wdl_from_value(VALUE_MATE - 1, 40).win == 1000 && wdl_from_value(-(VALUE_MATE - 1), 40).loss == 1000);
 static_assert(wdl_from_value(kWdlDecisive, 0).win == 1000 && wdl_from_value(-kWdlDecisive, 90).loss == 1000);

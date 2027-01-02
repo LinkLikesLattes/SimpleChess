@@ -1,59 +1,73 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 830" width="1440" height="830"
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 846" width="1440" height="846"
      font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif" role="img"
-     aria-label="The SimpleChess network: king-bucketed HalfKA, threat and pawn-pair inputs (72,048 per side) feed one 512-wide accumulator per side with shared int8 weights; clipped ReLU and a pairwise product give 256 per side, concatenated to 512; one of eight layer stacks, picked by piece count, maps 512 to 32 to 32 to 1 with squared clipped ReLU; the evaluation is 400 times the output">
-  <title>The SimpleChess network (SCN5, HL 512)</title>
+     aria-label="The SimpleChess network SCNNUEv4: king-bucketed HalfKA in three material blocks, threat and pawn-pair inputs (101,232 per side) feed one 768-wide accumulator per side with shared int8 weights; clipped ReLU and a pairwise product give 384 per side, concatenated to 768; one of eight layer stacks, picked by piece count, maps 768 to 32 (int8, one scale per output neuron), clipped ReLU and its square to 64, 64 to 32, the same activation to 64, and both 64-wide blocks to 1, plus a skip from the first layer; the evaluation is 400 times the output">
+  <title>The SimpleChess network (SCNNUEv4, HL 768)</title>
   <defs>
     <style>
       text       { fill: #E9ECEF; }
-      .dim       { fill: #9AA3AD; }
-      .red       { fill: #E8564D; }
+      .dim       { fill: #A3ACB6; }
+      .red       { fill: #F0645A; }
       .mono      { font-family: 'SF Mono', Menlo, Consolas, 'Cascadia Mono', monospace; }
-      .sec       { font-size: 12px; letter-spacing: .14em; fill: #8C96A2; font-weight: 600; }
-      .box       { fill: #181C21; stroke: #2A3038; }
-      .steel     { fill: #1C2128; stroke: #5A6470; }
-      .layer     { fill: #4A1719; stroke: #C9302C; }
-      .arrow     { stroke: #5C6673; stroke-width: 1.6; fill: none; }
-      .arrow-r   { stroke: #C9302C; stroke-width: 1.6; fill: none; stroke-dasharray: 5 4; }
-      .cell      { stroke: #0D0F12; stroke-width: 2; }
+      .sec       { font-size: 12px; letter-spacing: .14em; fill: #9AA4B0; font-weight: 600; }
+      .box       { fill: #1F262F; stroke: #6B7787; stroke-width: 2.5; }
+      .steel     { fill: #1F262F; stroke: #8D99A8; stroke-width: 2.5; }
+      .layer     { fill: #5C1D1F; stroke: #EA4C43; stroke-width: 2.5; }
+      .accent    { fill: #2C1513; stroke: #EA4C43; stroke-width: 2.5; }
+      .frame     { fill: none; stroke: #EA4C43; stroke-width: 2.5; stroke-dasharray: 8 6; }
+      .rule      { stroke: #6B7787; stroke-width: 1.5; fill: none; }
+      .hi        { fill: #E9ECEF; font-weight: 600; }
+      .arrow     { stroke: #8592A3; stroke-width: 2.6; fill: none; stroke-linejoin: round; }
+      .arrow-r   { stroke: #EA4C43; stroke-width: 2.4; fill: none; stroke-dasharray: 6 5; }
+      .arrow-s   { stroke: #B4BDC8; stroke-width: 2.2; fill: none; stroke-dasharray: 5 4; }
     </style>
-    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M0,0 L10,5 L0,10 z" fill="#5C6673"/>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#8592A3"/>
     </marker>
-    <marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M0,0 L10,5 L0,10 z" fill="#C9302C"/>
+    <marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#EA4C43"/>
+    </marker>
+    <marker id="s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#B4BDC8"/>
     </marker>
   </defs>
 
-  <rect width="1440" height="830" fill="#0D0F12"/>
+  <rect width="1440" height="846" fill="#0D0F12"/>
 
-  <text x="40" y="52" font-size="26" font-weight="600">The SimpleChess network · SCN5, HL 512</text>
-  <text x="40" y="80" font-size="14.5" class="dim">Three sparse feature sets feed one 512-wide accumulator per side; the pairwise product of its clipped halves feeds one of eight layer stacks, picked by piece count.</text>
+  <text x="40" y="52" font-size="26" font-weight="600">The SimpleChess network · SCNNUEv4, HL 768</text>
+  <text x="40" y="80" font-size="14.5" class="dim">Three sparse feature sets feed one 768-wide accumulator per side; the pairwise product of its clipped halves feeds one of eight layer stacks, picked by piece count.</text>
 
   <!-- section headers -->
-  <text x="40"   y="128" class="sec">1 · INPUTS (FOR EACH SIDE) · <tspan class="mono">72,048</tspan></text>
+  <text x="40"   y="128" class="sec">1 · INPUTS (FOR EACH SIDE) · <tspan class="mono">101,232</tspan></text>
   <text x="480"  y="128" class="sec">2 · FEATURE TRANSFORMER</text>
   <text x="740"  y="128" class="sec">3 · ACTIVATION</text>
   <text x="1088" y="128" class="sec">4 · LAYER STACK (1 OF 8)</text>
 
   <!-- ===== 1 · inputs ===== -->
-  <rect x="40" y="146" width="390" height="270" rx="10" class="steel"/>
-  <text x="64" y="178" font-size="17" font-weight="600">HalfKA <tspan font-size="14" font-weight="400" class="dim">· king × piece × square</tspan></text>
-  <text x="406" y="178" font-size="16" text-anchor="end" class="mono">7,680</text>
-  <text x="64" y="202" font-size="13" class="dim">12 piece types × 64 squares, in one of 10 king buckets</text>
+  <rect x="40" y="146" width="390" height="370" rx="10" class="steel"/>
+  <text x="64" y="178" font-size="17" font-weight="600">HalfKA <tspan font-size="14" font-weight="400" class="dim">· king × block × piece × square</tspan></text>
+  <text x="406" y="178" font-size="16" text-anchor="end" class="mono">36,864</text>
+  <text x="64" y="202" font-size="13" class="dim">768 piece-squares × 16 king buckets × 3 material blocks</text>
 
-  <!-- king-bucket board: own side's view, files a-d after mirroring, rank 8 at the top; one block per bucket -->
+  <!-- king-bucket board: own side's view, files a-d after mirroring, rank 8 at the top; one block per bucket.
+       Map, rank 1 first: 0 1 2 3 | 4 5 6 7 | 8 9 10 11 | 8 9 10 11 | 12 12 13 13 | 12 12 13 13 | 14 14 15 15 | 14 14 15 15 -->
   <g font-size="10" class="mono" text-anchor="middle">
-    <rect x="89"  y="223" width="86" height="40" rx="2" fill="#2B323C"/><text x="132" y="247">9</text>
-    <rect x="89"  y="265" width="86" height="40" rx="2" fill="#353D48"/><text x="132" y="289">8</text>
-    <rect x="89"  y="307" width="86" height="19" rx="2" fill="#414A56"/><text x="132" y="320">7</text>
-    <rect x="89"  y="328" width="86" height="19" rx="2" fill="#4D5764"/><text x="132" y="341">6</text>
-    <rect x="89"  y="349" width="42" height="19" rx="2" fill="#5B6573"/><text x="110" y="362">4</text>
-    <rect x="133" y="349" width="42" height="19" rx="2" fill="#687382"/><text x="154" y="362">5</text>
-    <rect x="89"  y="370" width="20" height="19" rx="2" fill="#8E2A26"/><text x="99"  y="383">0</text>
-    <rect x="111" y="370" width="20" height="19" rx="2" fill="#A3302B"/><text x="121" y="383">1</text>
-    <rect x="133" y="370" width="20" height="19" rx="2" fill="#B83630"/><text x="143" y="383">2</text>
-    <rect x="155" y="370" width="20" height="19" rx="2" fill="#C9302C"/><text x="165" y="383">3</text>
+    <rect x="89"  y="223" width="42" height="40" rx="2" fill="#3B4551"/><text x="110" y="247">14</text>
+    <rect x="133" y="223" width="42" height="40" rx="2" fill="#434D5A"/><text x="154" y="247">15</text>
+    <rect x="89"  y="265" width="42" height="40" rx="2" fill="#4B5563"/><text x="110" y="289">12</text>
+    <rect x="133" y="265" width="42" height="40" rx="2" fill="#535E6C"/><text x="154" y="289">13</text>
+    <rect x="89"  y="307" width="20" height="40" rx="2" fill="#5C6876"/><text x="99"  y="331">8</text>
+    <rect x="111" y="307" width="20" height="40" rx="2" fill="#64707F"/><text x="121" y="331">9</text>
+    <rect x="133" y="307" width="20" height="40" rx="2" fill="#6C7888"/><text x="143" y="331">10</text>
+    <rect x="155" y="307" width="20" height="40" rx="2" fill="#748191"/><text x="165" y="331">11</text>
+    <rect x="89"  y="349" width="20" height="19" rx="2" fill="#8E2A26"/><text x="99"  y="362">4</text>
+    <rect x="111" y="349" width="20" height="19" rx="2" fill="#9E2F2A"/><text x="121" y="362">5</text>
+    <rect x="133" y="349" width="20" height="19" rx="2" fill="#AE342E"/><text x="143" y="362">6</text>
+    <rect x="155" y="349" width="20" height="19" rx="2" fill="#BE3932"/><text x="165" y="362">7</text>
+    <rect x="89"  y="370" width="20" height="19" rx="2" fill="#CC3E36"/><text x="99"  y="383">0</text>
+    <rect x="111" y="370" width="20" height="19" rx="2" fill="#D6433A"/><text x="121" y="383">1</text>
+    <rect x="133" y="370" width="20" height="19" rx="2" fill="#E0473E"/><text x="143" y="383">2</text>
+    <rect x="155" y="370" width="20" height="19" rx="2" fill="#EA4C43"/><text x="165" y="383">3</text>
   </g>
   <g font-size="10" class="dim mono" text-anchor="middle">
     <text x="99" y="404">a</text><text x="121" y="404">b</text><text x="143" y="404">c</text><text x="165" y="404">d</text>
@@ -63,122 +77,140 @@
   </g>
   <text x="200" y="240" font-size="14" font-weight="600">king buckets</text>
   <text x="200" y="262" font-size="13" class="dim">the side's own king square picks one</text>
-  <text x="200" y="280" font-size="13" class="dim">of 10 weight sets: one per square on</text>
-  <text x="200" y="298" font-size="13" class="dim">the back rank, wider zones further up</text>
-  <text x="200" y="330" font-size="14" font-weight="600">mirrored</text>
-  <text x="200" y="352" font-size="13" class="dim">a king on files e–h sees the board</text>
-  <text x="200" y="370" font-size="13" class="dim">flipped left to right, so only files</text>
-  <text x="200" y="388" font-size="13" class="dim">a–d need weights</text>
+  <text x="200" y="280" font-size="13" class="dim">of 16 weight sets: one per square on</text>
+  <text x="200" y="298" font-size="13" class="dim">ranks 1–2, one per file on ranks 3–4,</text>
+  <text x="200" y="316" font-size="13" class="dim">pairs of files on ranks 5–8</text>
+  <text x="200" y="348" font-size="14" font-weight="600">mirrored</text>
+  <text x="200" y="370" font-size="13" class="dim">a king on files e–h sees the board</text>
+  <text x="200" y="388" font-size="13" class="dim">flipped left to right, so only files</text>
+  <text x="200" y="406" font-size="13" class="dim">a–d need weights</text>
 
-  <rect x="40" y="432" width="390" height="64" rx="10" class="box"/>
-  <text x="64" y="470" font-size="17" font-weight="600">Threats <tspan font-size="14" font-weight="400" class="dim">· piece attacks piece</tspan></text>
-  <text x="406" y="470" font-size="16" text-anchor="end" class="mono">59,808</text>
+  <!-- material blocks: one copy of the HalfKA rows per block, picked per side by the heavy pieces -->
+  <text x="64" y="440" font-size="14" font-weight="600">material blocks <tspan font-size="13" font-weight="400" class="dim">· one copy of these rows each</tspan></text>
+  <text x="64" y="462" font-size="13" class="dim"><tspan class="mono red">0</tspan>  no rook or queen on the board</text>
+  <text x="64" y="481" font-size="13" class="dim"><tspan class="mono red">1</tspan>  rooks or queens, but the opponent has no queen</text>
+  <text x="64" y="500" font-size="13" class="dim"><tspan class="mono red">2</tspan>  the opponent has a queen</text>
 
-  <rect x="40" y="510" width="390" height="64" rx="10" class="box"/>
-  <text x="64" y="548" font-size="17" font-weight="600">PawnPairs <tspan font-size="14" font-weight="400" class="dim">· same or adjacent files</tspan></text>
-  <text x="406" y="548" font-size="16" text-anchor="end" class="mono">4,560</text>
+  <rect x="40" y="528" width="390" height="50" rx="10" class="box"/>
+  <text x="64" y="559" font-size="17" font-weight="600">Threats <tspan font-size="14" font-weight="400" class="dim">· piece attacks piece</tspan></text>
+  <text x="406" y="559" font-size="16" text-anchor="end" class="mono">59,808</text>
 
-  <text x="40" y="606" font-size="13" class="dim">Sparse inputs: one HalfKA feature per piece, one threat</text>
-  <text x="40" y="624" font-size="13" class="dim">feature per attack, one pawn-pair feature per pair of pawns</text>
-  <text x="40" y="642" font-size="13" class="dim">within a file of each other. All three share one transformer.</text>
+  <rect x="40" y="588" width="390" height="50" rx="10" class="box"/>
+  <text x="64" y="619" font-size="17" font-weight="600">PawnPairs <tspan font-size="14" font-weight="400" class="dim">· same or adjacent files</tspan></text>
+  <text x="406" y="619" font-size="16" text-anchor="end" class="mono">4,560</text>
 
-  <!-- inputs -> accumulators -->
-  <path d="M430,281 H448 M430,464 H448 M430,542 H448 M448,260 V542" class="arrow"/>
-  <path d="M448,260 H476" class="arrow" marker-end="url(#a)"/>
-  <path d="M448,400 H476" class="arrow" marker-end="url(#a)"/>
+  <text x="40" y="676" font-size="13" class="dim">Sparse inputs: one HalfKA feature per piece, one threat</text>
+  <text x="40" y="694" font-size="13" class="dim">feature per attack, one pawn-pair feature per pair of pawns</text>
+  <text x="40" y="712" font-size="13" class="dim">within a file of each other. All three share one transformer.</text>
 
-  <!-- ===== 2 · feature transformer ===== -->
-  <text x="480" y="156" font-size="13.5" class="dim">computed twice, from each side's point of view</text>
-  <text x="480" y="176" font-size="13.5" class="dim">(inputs relative to that side's king), same weights</text>
+  <!-- inputs -> accumulator -->
+  <path d="M430,331 H448 M430,553 H448 M430,613 H448 M448,220 V613" class="arrow"/>
+  <path d="M448,220 H476" class="arrow" marker-end="url(#a)"/>
 
-  <rect x="480" y="200" width="220" height="120" rx="10" class="box"/>
-  <text x="590" y="228" font-size="13.5" text-anchor="middle" class="dim">accumulator · side to move</text>
-  <text x="590" y="270" font-size="32" font-weight="700" text-anchor="middle">512</text>
-  <text x="590" y="300" font-size="13" text-anchor="middle" class="dim">int8 weights · int16 sums</text>
+  <!-- ===== 2 · feature transformer: one accumulator per side, drawn once ===== -->
+  <rect x="480" y="146" width="220" height="148" rx="10" class="box"/>
+  <text x="590" y="175" font-size="13.5" text-anchor="middle" class="dim">accumulator, one per side</text>
+  <text x="590" y="232" font-size="32" font-weight="700" text-anchor="middle">768</text>
+  <text x="590" y="258" font-size="13" text-anchor="middle" class="dim">side to move · opponent</text>
+  <text x="590" y="278" font-size="13" text-anchor="middle" class="dim">int8 weights · int16 sums</text>
+  <path d="M700,220 H736" class="arrow" marker-end="url(#a)"/>
 
-  <rect x="480" y="340" width="220" height="120" rx="10" class="box"/>
-  <text x="590" y="368" font-size="13.5" text-anchor="middle" class="dim">accumulator · opponent</text>
-  <text x="590" y="410" font-size="32" font-weight="700" text-anchor="middle">512</text>
-  <text x="590" y="440" font-size="13" text-anchor="middle" class="dim">int8 weights · int16 sums</text>
+  <!-- ===== 3 · activation, applied to each side; concat ===== -->
+  <rect x="740" y="146" width="160" height="148" rx="10" class="box"/>
+  <text x="820" y="175" font-size="13.5" text-anchor="middle" class="dim">clipped ReLU,</text>
+  <text x="820" y="194" font-size="13.5" text-anchor="middle" class="dim">pairwise product</text>
+  <text x="820" y="228" font-size="20" text-anchor="middle" class="mono">768 → 384</text>
+  <text x="820" y="258" font-size="13" text-anchor="middle" class="dim">for each side</text>
+  <path d="M900,220 H940" class="arrow" marker-end="url(#a)"/>
 
-  <text x="480" y="492" font-size="13" class="dim">updated incrementally: a move adds</text>
-  <text x="480" y="510" font-size="13" class="dim">and subtracts only the rows of the</text>
-  <text x="480" y="528" font-size="13" class="dim">features it changed; a king entering</text>
-  <text x="480" y="546" font-size="13" class="dim">a new bucket refills from a cache</text>
-  <text x="480" y="564" font-size="13" class="dim">kept per bucket</text>
-
-  <!-- accumulators -> activation -->
-  <path d="M700,260 L736,260" class="arrow" marker-end="url(#a)"/>
-  <path d="M700,400 L736,400" class="arrow" marker-end="url(#a)"/>
-
-  <!-- ===== 3 · activation ===== -->
-  <rect x="740" y="210" width="160" height="100" rx="10" class="box"/>
-  <text x="820" y="238" font-size="13.5" text-anchor="middle" class="dim">clipped ReLU,</text>
-  <text x="820" y="257" font-size="13.5" text-anchor="middle" class="dim">pairwise product</text>
-  <text x="820" y="290" font-size="20" text-anchor="middle" class="mono">512 → 256</text>
-
-  <rect x="740" y="350" width="160" height="100" rx="10" class="box"/>
-  <text x="820" y="378" font-size="13.5" text-anchor="middle" class="dim">clipped ReLU,</text>
-  <text x="820" y="397" font-size="13.5" text-anchor="middle" class="dim">pairwise product</text>
-  <text x="820" y="430" font-size="20" text-anchor="middle" class="mono">512 → 256</text>
-
-  <text x="740" y="482" font-size="13" class="dim">each half of 256 times the other:</text>
-  <text x="740" y="500" font-size="13" class="dim">a[i] · a[i + 256], both clipped</text>
-  <text x="740" y="518" font-size="13" class="dim">to [0, 1] first</text>
-
-  <!-- activation -> concat -->
-  <path d="M900,260 H922 M900,400 H922 M922,260 V400" class="arrow"/>
-  <path d="M922,330 H944" class="arrow" marker-end="url(#a)"/>
-  <rect x="948" y="308" width="108" height="44" rx="22" class="box"/>
-  <text x="1002" y="336" font-size="16" text-anchor="middle" class="mono">concat 512</text>
-  <text x="1002" y="372" font-size="12" text-anchor="middle" class="dim">side to move first</text>
+  <rect x="944" y="146" width="112" height="148" rx="10" class="box"/>
+  <text x="1000" y="175" font-size="13.5" text-anchor="middle" class="dim">concat</text>
+  <text x="1000" y="228" font-size="20" text-anchor="middle" class="mono">768</text>
+  <text x="1000" y="258" font-size="12.5" text-anchor="middle" class="dim">384 + 384,</text>
+  <text x="1000" y="276" font-size="12.5" text-anchor="middle" class="dim">side to move first</text>
 
   <!-- concat -> L1 -->
-  <path d="M1056,330 H1070 V218 H1104" class="arrow" marker-end="url(#a)"/>
+  <path d="M1056,220 H1119" class="arrow" marker-end="url(#a)"/>
+
+  <!-- notes: the two sides, the updates, the activation -->
+  <text x="480" y="340" font-size="13.5" class="dim"><tspan class="hi">Two sides.</tspan> The transformer runs once from each side's point of view, with the inputs</text>
+  <text x="480" y="362" font-size="13.5" class="dim">relative to that side's king and the same weights; the side to move's half comes first.</text>
+  <text x="480" y="398" font-size="13.5" class="dim"><tspan class="hi">Incremental.</tspan> A move adds and subtracts only the rows of the features it changed; a king</text>
+  <text x="480" y="420" font-size="13.5" class="dim">entering a new bucket, or a side's material block changing, refills the accumulator from</text>
+  <text x="480" y="442" font-size="13.5" class="dim">a cache kept per bucket and block.</text>
+  <text x="480" y="478" font-size="13.5" class="dim"><tspan class="hi">Pairwise product.</tspan> Each side's 768 values form two halves of 384, and a[i] is multiplied</text>
+  <text x="480" y="500" font-size="13.5" class="dim">by a[i + 384], both clipped to [0, 1] first: 384 values per side.</text>
+
+  <!-- stack key -> stack -->
+  <rect x="480" y="548" width="576" height="108" rx="10" class="accent"/>
+  <text x="500" y="573" font-size="15" font-weight="600" class="red">stack key · piece count</text>
+  <text x="1036" y="573" font-size="15" font-weight="600" text-anchor="end" class="red mono">8 = (pieces − 2) / 4</text>
+  <text x="500" y="600" font-size="13" class="dim">one stack per four pieces on the board, kings included:</text>
+  <text x="500" y="622" font-size="13" class="mono">2–5 · 6–9 · 10–13 · 14–17 · 18–21 · 22–25 · 26–29 · 30–32</text>
+  <text x="500" y="644" font-size="13" class="dim">only the picked stack runs</text>
+  <path d="M1056,568 L1084,568" class="arrow-r" marker-end="url(#r)"/>
+
+  <!-- size -->
+  <rect x="480" y="672" width="184" height="112" rx="10" class="box"/>
+  <text x="496" y="706" font-size="24" font-weight="700">77.7 M</text>
+  <text x="496" y="728" font-size="13">feature-transformer weights</text>
+  <text x="496" y="748" font-size="12" class="dim">101,232 × 768, int8</text>
+  <text x="496" y="766" font-size="12" class="dim">shared by both sides</text>
+
+  <rect x="676" y="672" width="184" height="112" rx="10" class="box"/>
+  <text x="692" y="706" font-size="24" font-weight="700">215 K</text>
+  <text x="692" y="728" font-size="13">weights in the 8 stacks</text>
+  <text x="692" y="748" font-size="12" class="dim">L1 int8, scale per neuron</text>
+  <text x="692" y="766" font-size="12" class="dim">L2 and L3 float</text>
+
+  <rect x="872" y="672" width="184" height="112" rx="10" class="box"/>
+  <text x="888" y="706" font-size="24" font-weight="700">≈ 78 MB</text>
+  <text x="888" y="728" font-size="13">playing file (.scnnue)</text>
+  <text x="888" y="748" font-size="12" class="dim">float twin: .scnnuefl</text>
+  <text x="888" y="766" font-size="12" class="dim">labels self-play data</text>
 
   <!-- ===== 4 · layer stack ===== -->
-  <rect x="1088" y="146" width="320" height="438" rx="10" fill="none" stroke="#C9302C" stroke-dasharray="6 5"/>
-  <text x="1248" y="176" font-size="15" font-weight="600" text-anchor="middle" class="red">bucket = (pieces − 2) / 4</text>
+  <rect x="1088" y="146" width="320" height="470" rx="10" class="frame"/>
+  <text x="1248" y="176" font-size="15" font-weight="600" text-anchor="middle" class="red">1 of 8 stacks, picked by the key</text>
 
-  <rect x="1108" y="192" width="280" height="52" rx="8" class="layer"/>
-  <text x="1126" y="224" font-size="16" font-weight="600">L1 · int8 affine</text>
-  <text x="1370" y="224" font-size="17" text-anchor="end" class="mono">512 → 32</text>
-  <path d="M1248,244 L1248,258" class="arrow" marker-end="url(#a)"/>
+  <rect x="1122" y="192" width="252" height="56" rx="8" class="layer"/>
+  <text x="1140" y="216" font-size="16" font-weight="600">L1 · int8 affine</text>
+  <text x="1356" y="216" font-size="17" text-anchor="end" class="mono">768 → 32</text>
+  <text x="1140" y="237" font-size="12" class="dim">one scale per output neuron</text>
+  <path d="M1248,248 L1248,264" class="arrow" marker-end="url(#a)"/>
 
-  <rect x="1108" y="262" width="280" height="44" rx="8" class="box"/>
-  <text x="1248" y="289" font-size="14.5" text-anchor="middle">squared clipped ReLU · <tspan class="mono">32</tspan></text>
-  <path d="M1248,306 L1248,320" class="arrow" marker-end="url(#a)"/>
+  <rect x="1122" y="268" width="252" height="48" rx="8" class="box"/>
+  <text x="1248" y="297" font-size="14.5" text-anchor="middle">clipped ReLU and its square · <tspan class="mono">64</tspan></text>
+  <path d="M1248,316 L1248,332" class="arrow" marker-end="url(#a)"/>
 
-  <rect x="1108" y="324" width="280" height="52" rx="8" class="layer"/>
-  <text x="1126" y="356" font-size="16" font-weight="600">L2 · affine</text>
-  <text x="1370" y="356" font-size="17" text-anchor="end" class="mono">32 → 32</text>
-  <path d="M1248,376 L1248,390" class="arrow" marker-end="url(#a)"/>
+  <rect x="1122" y="336" width="252" height="56" rx="8" class="layer"/>
+  <text x="1140" y="370" font-size="16" font-weight="600">L2 · affine</text>
+  <text x="1356" y="370" font-size="17" text-anchor="end" class="mono">64 → 32</text>
+  <path d="M1248,392 L1248,408" class="arrow" marker-end="url(#a)"/>
 
-  <rect x="1108" y="394" width="280" height="44" rx="8" class="box"/>
-  <text x="1248" y="421" font-size="14.5" text-anchor="middle">squared clipped ReLU · <tspan class="mono">32</tspan></text>
-  <path d="M1248,438 L1248,452" class="arrow" marker-end="url(#a)"/>
+  <rect x="1122" y="412" width="252" height="48" rx="8" class="box"/>
+  <text x="1248" y="441" font-size="14.5" text-anchor="middle">clipped ReLU and its square · <tspan class="mono">64</tspan></text>
+  <path d="M1248,460 L1248,476" class="arrow" marker-end="url(#a)"/>
 
-  <rect x="1108" y="456" width="280" height="52" rx="8" class="layer"/>
-  <text x="1126" y="488" font-size="16" font-weight="600">L3 · affine</text>
-  <text x="1370" y="488" font-size="17" text-anchor="end" class="mono">32 → 1</text>
+  <rect x="1122" y="480" width="252" height="56" rx="8" class="layer"/>
+  <text x="1140" y="514" font-size="16" font-weight="600">L3 · affine</text>
+  <text x="1356" y="514" font-size="17" text-anchor="end" class="mono">128 → 1</text>
 
-  <text x="1248" y="540" font-size="13" text-anchor="middle" class="dim">8 such stacks, one per 4 pieces:</text>
-  <text x="1248" y="560" font-size="13" text-anchor="middle" class="dim mono">2–5, 6–9, … 26–29, 30–32</text>
+  <!-- L3 also reads the first 64-wide block -->
+  <path d="M1122,292 H1105 V508 H1119" class="arrow" marker-end="url(#a)"/>
+  <!-- skip: L1 output 30 minus output 31, before activation, added to L3's output -->
+  <path d="M1374,220 H1391 V508 H1377" class="arrow-s" marker-end="url(#s)"/>
 
-  <!-- piece count -> stack -->
-  <rect x="780" y="540" width="140" height="44" rx="22" fill="#24110F" stroke="#C9302C"/>
-  <text x="850" y="568" font-size="16" font-weight="600" text-anchor="middle" class="red">piece count</text>
-  <path d="M920,562 L1084,562" class="arrow-r" marker-end="url(#r)"/>
-  <text x="1002" y="586" font-size="12.5" text-anchor="middle" class="dim">picks the stack</text>
+  <text x="1248" y="566" font-size="13" text-anchor="middle" class="dim">L3 reads both 64-wide blocks, plus a skip</text>
+  <text x="1248" y="586" font-size="13" text-anchor="middle" class="dim">(dashed): L1 output 30 minus output 31</text>
 
   <!-- ===== 5 · output ===== -->
-  <text x="1088" y="628" class="sec">5 · OUTPUT</text>
-  <path d="M1248,584 V650" class="arrow" marker-end="url(#a)"/>
-  <rect x="1088" y="654" width="320" height="76" rx="10" fill="#24110F" stroke="#C9302C"/>
-  <text x="1112" y="686" font-size="17" font-weight="600">evaluation = 400 × output</text>
-  <text x="1112" y="712" font-size="13.5" class="dim">centipawns, from the side to move's view</text>
+  <text x="1088" y="652" class="sec">5 · OUTPUT</text>
+  <path d="M1248,616 V668" class="arrow" marker-end="url(#a)"/>
+  <rect x="1088" y="672" width="320" height="112" rx="10" class="accent"/>
+  <text x="1112" y="718" font-size="19" font-weight="600">evaluation = 400 × output</text>
+  <text x="1112" y="746" font-size="13.5" class="dim">centipawns, from the side to move's view</text>
 
   <!-- footer -->
-  <text x="40" y="776" font-size="14" class="dim">Weights: 36.9 million in the feature transformer (72,048 × 512, int8, shared by both sides) and 140 thousand in the eight layer stacks (L1 int8, L2 and L3 float).</text>
-  <text x="40" y="800" font-size="14" class="dim">The playing file (SCN5) is 37 MB. Its float twin (SCN4) labels new self-play data; nets are trained with bullet against a blend of game results and search scores.</text>
+  <text x="40" y="818" font-size="14" class="dim">Training adds shared factors to the HalfKA rows (one table for all, one per king bucket, one per material block), folded in at export.</text>
 </svg>

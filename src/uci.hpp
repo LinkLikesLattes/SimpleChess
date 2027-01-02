@@ -25,6 +25,13 @@
 
 namespace engine {
 
+// A `position` command that is the last one's text followed by more moves applies only those moves to the board,
+// which still holds the last position: no full parse, no replay. The board, history included, ends as a full replay
+// leaves it. Anything else replays in full. On everywhere (C2: x86 88 -> 41 us a command; NEON 74 -> 38 us).
+#ifndef SC_POS_TAIL
+#define SC_POS_TAIL 1
+#endif
+
 class UCI {
    public:
     // `exe_dir` anchors the default opening-book search (see try_load_default_book).
@@ -35,6 +42,7 @@ class UCI {
 
    private:
     void handle_uci() const;
+    void apply_mode();   // after a change of SolverMode or DeepAnalysisMode
     void handle_isready() const;
     void handle_newgame();
     void handle_setoption(std::istringstream& is);
@@ -65,9 +73,27 @@ class UCI {
     int         move_overhead_ = 30;    // "Move Overhead", in ms
     bool        ponder_        = false; // "Ponder"
     bool        own_book_      = false; // "OwnBook" — opt-in; no book ships or loads by default
+    bool        solver_mode_   = false; // "SolverMode"
+    bool        deep_mode_     = false; // "DeepAnalysisMode" — with both on, this one is the mode
     bool        chess960_      = false; // "UCI_Chess960" — read by the NEXT position/gengame
                                         // (lazy, as GUIs expect); never re-sets the current board
     int         multipv_       = 1;     // "MultiPV" — principal variations to report (analysis)
+
+    // The en-passant square of the Polyglot book key: the square the last double pawn push passed over, or a FEN's
+    // en-passant field as written, legal capture or not. board_ records it only when the capture is legal; the
+    // Polyglot format hashes its file whenever a pawn of the side to move stands beside the pushed pawn.
+    Square book_ep_ = Square::NO_SQ;
+
+#if SC_POS_TAIL
+    // The last `position` command that set board_: its text after "position" up to the last token the board reflects
+    // (the FEN or startpos, "moves" if it was read, the moves applied), whether "moves" is in it, the moves applied and
+    // the mode. Dropped by `ucinewgame`, which resets board_.
+    std::string pos_text_;
+    bool        pos_moves_ = false;
+    int         pos_count_ = 0;
+    bool        pos_960_   = false;
+    bool        pos_valid_ = false;
+#endif
 };
 
 }  // namespace engine

@@ -4,6 +4,102 @@ Release history for SimpleChess. An entry is added here whenever a tested candid
 
 <!-- new entries inserted below this line by `version.py promote` -->
 
+## SimpleChess 4 — 2027-01-02
+
+- Self-reports: `SimpleChess 4`
+- Source VERSION: `4`
+
+### Strength
+
+Fixed matches of 1,000 games (500 opening pairs, each played with both colours), each release on its own
+network, Elo with 95% pentanomial intervals. SimpleChess 4 played them with the network SCNNUEv4-2026-12-16;
+the one it ships, SCNNUEv4-2026-12-28, scored +3 [-1, +8] against that one over 1,990 pairs at 10+0.1.
+
+| Opponent | Machine | 1CPU 10+0.1 | 1CPU 60+0.6 | 4CPU 10+0.1 | 4CPU 60+0.6 |
+|---|---|---|---|---|---|
+| 3.7.0 | Windows | +69 [+57, +81] | +44 [+35, +54] | +58 [+47, +69] | +46 [+37, +54] |
+| 3.7.0 | Mac | +74 [+63, +85] | +58 [+49, +68] | +65 [+55, +74] | +49 [+40, +58] |
+| 3.0.0 | Windows | +438 [+411, +469] | +353 [+332, +375] | +390 [+366, +416] | +300 [+282, +319] |
+| 3.0.0 | Mac | +389 [+365, +415] | +279 [+262, +296] | +324 [+305, +345] | +231 [+217, +247] |
+
+### Network: SCNNUEv4-2026-12-28
+
+`nets/SCNNUEv4-2026-12-28.scnnue` replaces `SCNNUEv3-2026-11-04.scn5`, with a new architecture:
+
+- The accumulator is 768 wide per side (was 512), over 101,232 inputs per side (was 72,048).
+- The HalfKA input has 16 king buckets (was 10), each with its own weights for three heavy-material
+  states: no rook or queen on the board; rooks or queens, but the opponent has no queen; the opponent has
+  a queen. The threat and pawn-pair inputs are unchanged.
+- There are still eight layer stacks, chosen by piece count, but the stacks are new: the first two layers pass
+  on both the clipped value and the square of each neuron, and the output layer reads both of them, plus a
+  direct connection from the first layer. A neuron below zero still contributes, so neurons no longer die in
+  training: the first layer has none that are constant and the second has one, against 155 and 77 of 256 in
+  SCNNUEv4-2026-12-16, which was trained on the same data for the same time. The first layer's int8 weights have one scale per
+  output neuron instead of one for the whole layer, which loses less precision.
+- Trained on 8.40 billion positions (generation 38) from self-play and games against other engines, all
+  labelled by SimpleChess itself. 168 superbatches of ~100M positions, eval/result blend 0.8 → 0.7.
+
+Networks are now named `SCNNUEv<MAJOR>-<YYYY-MM-DD>.scnnue` (int8, the playing network) and `.scnnuefl`
+(float), and these extensions stay for every future architecture. SimpleChess 4 does not load 3.x networks
+(`.scn5`), and 3.x engines do not load 4's.
+
+### Search
+
+- **SolverMode**, a new UCI option, off by default: a second set of search constants, tuned on puzzles solved
+  instead of games won, more care around zugzwang and walled-in queens, and, with `go infinite`, rounds that
+  first search every legal move on its own. On 294 puzzles never used for tuning (30 seconds each, one
+  thread) it solves 232; normal play solves 166 and 3.7 solves 147.
+- **DeepAnalysisMode**, a new UCI option, off by default, for analyzing games at several minutes per move:
+  SolverMode without razoring, ProbCut, futility pruning, and the SEE pruning of quiet moves, with a deeper
+  search of every legal move in each round. If both options are on, this one runs.
+- With both options off, neither changes what the engine plays. Neither is meant for timed games.
+- 66 search parameters were tuned by SPSA over 20,000 game pairs at 10+0.1. The tuned values failed their
+  SPRT and were not kept, so the search constants are 3.7's.
+
+### Fixes
+
+- A repetition could be missed when an en-passant square was recorded for a capture that is not legal (a
+  pinned pawn, for example). The square is now recorded only when the capture is legal, in FENs too.
+- A `stop` sent right after `go` answers with the depth-1 move instead of the first generated move.
+- In standard chess a FEN's castling rights count only with the king on e1/e8 and the rook on its home
+  square, so a malformed FEN can no longer produce an illegal castling.
+- Windows: the engine starts from folders, and beside files, whose names fall outside the system code page
+  (it used to terminate at start-up).
+- Windows: `quit` no longer ends in an access violation when large pages are in use.
+- Android: the build embeds the new network format.
+
+### Speed and memory
+
+None of these changes what the engine plays at a given depth.
+
+- Accumulators are updated only when a position is evaluated on every platform (x86-64 only in 3.7), and
+  king moves across the board's centre and promotions no longer refresh both sides: about +17% nodes per
+  second on Apple Silicon together with faster output layers, measured with the 12-16 network.
+- On x86-64 the second and third layers have their own AVX2 code (+4.6%), and the search works out whether
+  a move gives check only where it needs to (+1.5 to +2.2% at eight threads, measured on 3.7's network).
+- A new hash table is no longer cleared by hand, so its memory is taken only as the search fills it (on
+  Windows, when large pages are not in use). On Apple Silicon with the default 4096 MB `Hash`, 4 starts in
+  0.13 s with 0.23 GB resident, against 0.5 s and 4.5 GB for 3.7.
+- A `position` command that extends the previous one applies only the new moves: 74 → 38 µs per command on
+  Apple Silicon, 88 → 41 µs on x86-64.
+
+### UCI
+
+- The win/draw/loss model behind `UCI_ShowWDL` and `NormalizeScore` is re-fitted for the new
+  architecture, with the 12-16 network, on 28.9 million positions from 200,000 self-play games at depth 10. The raw score at which a win is as
+  likely as not is now about 5.5 pawns in bare endgames and 1.9 pawns with a full board.
+- The normalized `cp` is no longer a straight line: 1.00 is still a 50% win chance, but twice that raw score
+  shows as 1.85 with a full board, 2.05 in a middlegame, and 2.60 in an endgame (2.00 in 3.7), with the
+  material counts between them interpolated. The win/draw/loss percentages and the search are unchanged.
+
+### Build
+
+- The Windows download holds two builds: `bmi2` (Intel Haswell or newer, AMD Zen 3 or newer) and `avx2`
+  (AMD Zen, Zen+, and Zen 2, or any other AVX2 CPU).
+- There is a Linux x86-64 download for the first time, with the same two builds. They are statically linked, so
+  they run on any distribution.
+- The Makefile recompiles when the compile flags change; it used to link objects built with the old ones.
+
 ## v3.7.0 — 2026-11-05
 
 - Self-reports: `SimpleChess 3.7.0`

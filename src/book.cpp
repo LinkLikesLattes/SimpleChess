@@ -37,7 +37,7 @@ using CastlingSide = chess::Board::CastlingRights::Side;
 
 // Standard Polyglot position hash. Deliberately independent of the engine's
 // own Board::hash() — see book.hpp for why.
-[[nodiscard]] std::uint64_t polyglot_hash(const Board& board) noexcept {
+[[nodiscard]] std::uint64_t polyglot_hash(const Board& board, const Square ep) noexcept {
     using polyglot::RANDOM_ARRAY;
 
     std::uint64_t h = 0;
@@ -62,24 +62,27 @@ using CastlingSide = chess::Board::CastlingRights::Side;
     if (cr.has(Color::BLACK, CastlingSide::KING_SIDE)) h ^= RANDOM_ARRAY[770];
     if (cr.has(Color::BLACK, CastlingSide::QUEEN_SIDE)) h ^= RANDOM_ARRAY[771];
 
-    const Square ep = board.enpassantSq();
     if (ep != Square::NO_SQ) {
         // Polyglot only hashes the ep file when a pawn of the side to move is
         // actually positioned to make the capture (not merely when the FEN ep
-        // field is set). Compute the square of the pawn that would be taken,
-        // then check its two diagonal neighbours on that rank.
+        // field is set), legal or not: `ep` comes from the last double push,
+        // not from the board, which drops a square whose capture is illegal.
+        // Compute the square of the pawn that would be taken, then check its
+        // two diagonal neighbours on that rank.
         const Color stm         = board.sideToMove();
         const int   ep_idx      = ep.index();
         const int   captured    = (stm == Color::WHITE) ? ep_idx - 8 : ep_idx + 8;
         const int   rank        = captured / 8;
         const int   file        = captured % 8;
         const Bitboard stm_pawns = board.pieces(PieceType::PAWN, stm);
+        // A FEN's field is taken as written: count it only with the pushed pawn there.
+        const bool pushed = static_cast<bool>(board.pieces(PieceType::PAWN, ~stm) & Bitboard::fromSquare(captured));
 
         bool can_capture = false;
         if (file > 0 && (stm_pawns & Bitboard::fromSquare(rank * 8 + file - 1))) can_capture = true;
         if (file < 7 && (stm_pawns & Bitboard::fromSquare(rank * 8 + file + 1))) can_capture = true;
 
-        if (can_capture) h ^= RANDOM_ARRAY[772 + static_cast<int>(ep.file())];
+        if (pushed && can_capture) h ^= RANDOM_ARRAY[772 + static_cast<int>(ep.file())];
     }
 
     if (board.sideToMove() == Color::WHITE) h ^= RANDOM_ARRAY[780];
@@ -125,10 +128,10 @@ void Book::unload() {
     path_.clear();
 }
 
-Move Book::probe(const Board& board) {
+Move Book::probe(const Board& board, const Square polyglot_ep) {
     if (entries_.empty()) return Move(Move::NO_MOVE);
 
-    const std::uint64_t key = polyglot_hash(board);
+    const std::uint64_t key = polyglot_hash(board, polyglot_ep);
 
     const auto lo = std::lower_bound(entries_.begin(), entries_.end(), key,
                                      [](const Entry& e, std::uint64_t k) { return e.key < k; });

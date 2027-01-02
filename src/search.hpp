@@ -33,6 +33,7 @@
 #include <string_view>
 #include <iosfwd>
 #include <thread>
+#include <utility>
 #include <vector>
 #include <condition_variable>
 #include <functional>
@@ -94,6 +95,9 @@ namespace engine {
 
 class Search;
 
+// Which set of search constants is in use, and with it how the root is searched: the index S of kX[S] (tune.hpp).
+enum SearchMode : int { kModeNormal = 0, kModeSolver = 1, kModeDeep = 2 };
+
 // One long-lived search thread per worker, parked between searches (x86, and any build that asks for it);
 // otherwise a fresh thread per `go`.
 #ifndef SC_SEARCH_POOL
@@ -102,6 +106,20 @@ class Search;
 #else
 #define SC_SEARCH_POOL 1
 #endif
+#endif
+
+// A `stop` that landed before depth 1 had completed answered with the first generated move, not a
+// searched one. With SC_STOP_D1 a stop is a request: the main worker raises the stop flag only once depth 1
+// is complete (where it polls its node counter, and between iterations).
+#ifndef SC_STOP_D1
+#define SC_STOP_D1 1
+#endif
+
+// gengame/revgame with one worker search on the calling thread instead of handing each position to the pool thread
+// and waiting for it. The same worker runs the same search, so the result is the same. On everywhere (C4: x86
+// labelling +0.5 to +3.0%; NEON label build, 10 workers at depth 7, +5.1%).
+#ifndef SC_GEN_INLINE
+#define SC_GEN_INLINE 1
 #endif
 
 // A search thread with a stack large enough for the deepest line (MAX_PLY plies of negamax and
@@ -225,8 +243,12 @@ class Worker {
    private:
     friend class Search;
 
+    // S: the SearchMode, which set of search constants.
+    template <int S>
     Value negamax(Board& board, Stack* ss, Depth depth, Value alpha, Value beta, bool cut_node);
+    template <int S>
     Value qsearch(Board& board, Stack* ss, Value alpha, Value beta);
+    template <int S>
     void  update_stats(const Board& board, Stack* ss, Move best_move, Depth depth,
                        const Move* quiets, int quiet_count, const Move* captures,
                        int capture_count);
@@ -234,6 +256,11 @@ class Worker {
     // Poll the shared stop flag; the main worker additionally enforces the
     // node and hard-time limits for everyone.
     [[nodiscard]] bool should_stop();
+    bool               poll_limits();
+    Value search_root(Board& board, Stack* ss, Depth depth, Value alpha, Value beta);   // negamax<mode> at the root
+    // SolverMode, DeepAnalysisMode (search.cpp)
+    bool  search_alone(Board& board, Stack* ss, Move m, Depth sd, Value centre, RootMove& got);
+    Value solve_infinite(Board& board, Stack* ss, Depth max_depth);
 
     // Emit the UCI `info` lines for a completed iteration, one per PV line (main worker only).
     void report_multipv(Depth depth);
@@ -279,6 +306,8 @@ class Worker {
     std::vector<RootMove> root_moves_;
     int                   pv_idx_  = 0;
     int                   multipv_ = 1;
+    int                   null_min_ply_ = 0;                // no null move above this ply (its verification search)
+    Move                  only_    = Move(Move::NO_MOVE);   // a sweep line: the root searches this move alone
     bool                  root_restricted_ = false;  // `go searchmoves` narrowed the root
 
     // Snapshot of the pool's search width, taken once per ID iteration so the
@@ -324,6 +353,15 @@ class Search {
     // Block until every worker thread has finished.
     void wait();
 
+#if SC_GEN_INLINE
+    // Search `root` and return when it is done: with one worker on the calling thread, else start() + wait().
+    void run(const Board& root, const SearchLimits& limits);
+#endif
+
+    // SolverMode, DeepAnalysisMode (UCI). Joins any running search.
+    void set_mode(SearchMode mode);
+    [[nodiscard]] SearchMode mode() const noexcept { return mode_; }
+
     // Reset game-specific state (all workers' histories). Called on `ucinewgame`.
     void new_game();
 
@@ -360,6 +398,9 @@ class Search {
     void pool_shutdown() noexcept;
 
     std::atomic<bool> stop_{true};        // true == search should unwind now
+#if SC_STOP_D1
+    std::atomic<bool> stop_req_{false};   // a `stop` waiting for depth 1; the main worker raises stop_
+#endif
     std::atomic<bool> searching_{false};  // true between start() and bestmove
     std::atomic<bool> pondering_{false};  // true while searching on the opponent's clock
                                           // (go ponder); time limits are not enforced
@@ -371,6 +412,49 @@ class Search {
     // every worker at its next iteration. 0 == prune exactly like v0.6.
     std::atomic<int> width_{0};
 
+    SearchMode   mode_ = kModeNormal;     // written only while no search runs
+    // SolverMode's work on single root moves: the queue of (depth, move) tasks and each move's result, and what the
+    // rounds of Worker::solve_infinite() share (written by the main worker alone, between two sync() calls).
+    struct RootSweep {
+        std::mutex            mu;      // guards moves and depth
+        std::vector<RootMove> moves;
+        std::vector<Depth>    depth;
+        std::atomic<int>      next{0};
+
+        std::vector<std::pair<Move, std::int64_t>> slots;   // the moves to search one by one, and for how many ms
+        std::vector<RootMove>     order;                     // the root order the lines are searched from
+        int                       round = 0;
+        bool                      win = false, quit = false, done = false;
+        std::atomic<std::int64_t> cut_ms{0};                 // the current part ends here (0: no limit)
+
+        std::mutex              sync_mu;
+        std::condition_variable sync_cv;
+        int                     waiting = 0;
+        std::uint64_t           met     = 0;
+        // Every worker waits here until all n have come.
+        void sync(int n) {
+            std::unique_lock<std::mutex> lk(sync_mu);
+            const std::uint64_t          at = met;
+            if (++waiting == n) {
+                waiting = 0;
+                ++met;
+                sync_cv.notify_all();
+            } else {
+                sync_cv.wait(lk, [&] { return met != at; });
+            }
+        }
+        void reset() {
+            moves.clear();
+            depth.clear();
+            slots.clear();
+            order.clear();
+            next.store(0, std::memory_order_relaxed);
+            round = 0;
+            win = quit = done = false;
+            cut_ms.store(0, std::memory_order_relaxed);
+            waiting = 0;
+        }
+    } sweep_;
     Board        root_;
     SearchLimits limits_;
     TimeBudget   budget_;

@@ -8,8 +8,10 @@
 //   FT 512, crelu + pairwise-multiply; 8 material output buckets; body 512->L2->32->1.
 //
 // The threat / pawn-pair feature indexing here is byte-identical to the Rust
-// trainer's threat_inputs.rs (validated by train_bullet's check_threats), so a
-// net trained there evaluates identically here.
+// trainer's threat_inputs.rs, so a net trained there evaluates identically here.
+// train_bullet's check_threats only checks index ranges inside the trainer; the
+// engine-against-trainer check is tools/verify/trainer_parity.py (the trainer's
+// EVAL_CKPT on a checkpoint against this engine's `eval` on its .scn4 export).
 //
 // Two paths: the float path (SCN4 nets, used for self-play labelling) and the
 // quantised int8 SIMD path (SCN5 nets, the playing format), both driven by the
@@ -23,6 +25,9 @@
 // -----------------------------------------------------------------------------
 
 #include "nnue_internal.hpp"
+#include "hce.hpp"
+
+#if !SC_V4   // a V4 build evaluates with nnue_v4.cpp instead
 
 namespace engine::nnue {
 
@@ -1328,8 +1333,9 @@ template <bool SWAP>
 
 // Quantised (SCN5): int8 feature transformer (x QA=127) with int16 bias and int16
 // accumulator; crelu clamps to [0,QA], the pairwise product of the two halves is
-// scaled back to int8 [0,QA] (h8), which feeds the int8 L1 sdot; the L1 output is
-// dequantised (by QA*QB) to float; body kept float.
+// scaled back to int8 [0,QA] (h8), which feeds the int8 L1 sdot; each L1 output is
+// dequantised to float by its divisor n.l1_deq (QA x that output's L1 scale: QA*QB for a
+// version-5 file); body kept float.
 //
 // Speed path: fixed stack buffers (no per-eval heap alloc) and an int16 accumulator
 // so the hot add loop widens the int8 weights 16-wide on NEON (vmovl_s8 + vaddq_s16).
@@ -1428,7 +1434,9 @@ Value eval_quant_t(Context& cx, const Board& board) {
     }
 #endif
     const int b = n.obucket[board.occ().count()];
-    const float DEQ = float(QA) * QB;  // h8 already carries the 1/QA scale
+    // L1 dequantise divisor per output of this bucket (h8 already carries the 1/QA scale). For a
+    // version-5 net every entry is float(QA) * QB, the constant this division always used.
+    const float* deq = n.l1_deq.data() + static_cast<std::size_t>(b) * L2;
     const std::int8_t* wbucket = n.l1w_dot.data() + static_cast<std::size_t>(b) * L2 * hl;
     float x1[MAX_L2];
 #if defined(__ARM_FEATURE_DOTPROD)
@@ -1481,7 +1489,7 @@ Value eval_quant_t(Context& cx, const Board& board) {
         vst1q_s32(sum + 16, vaddq_s32(a4, c4));  vst1q_s32(sum + 20, vaddq_s32(a5, c5));
         vst1q_s32(sum + 24, vaddq_s32(a6, c6));  vst1q_s32(sum + 28, vaddq_s32(a7, c7));
         const float* bias = n.l1b.data() + b * L2;
-        for (int o = 0; o < 32; ++o) x1[o] = screlu(static_cast<float>(sum[o]) / DEQ + bias[o]);
+        for (int o = 0; o < 32; ++o) x1[o] = screlu(static_cast<float>(sum[o]) / deq[o] + bias[o]);
     } else
     // NEON campaign N5 (A1-analog): 4 outputs per pass, each on TWO independent vdotq chains --
     // 8 dot chains in flight instead of one serial 32-op chain per output (latency-bound), and
@@ -1510,16 +1518,16 @@ Value eval_quant_t(Context& cx, const Board& board) {
                 a2 = vdotq_s32(a2, h, vld1q_s8(w2 + i));  a3 = vdotq_s32(a3, h, vld1q_s8(w3 + i));
             }
             const float* bias = n.l1b.data() + b * L2 + o;
-            x1[o]     = screlu(static_cast<float>(vaddvq_s32(vaddq_s32(a0, c0))) / DEQ + bias[0]);
-            x1[o + 1] = screlu(static_cast<float>(vaddvq_s32(vaddq_s32(a1, c1))) / DEQ + bias[1]);
-            x1[o + 2] = screlu(static_cast<float>(vaddvq_s32(vaddq_s32(a2, c2))) / DEQ + bias[2]);
-            x1[o + 3] = screlu(static_cast<float>(vaddvq_s32(vaddq_s32(a3, c3))) / DEQ + bias[3]);
+            x1[o]     = screlu(static_cast<float>(vaddvq_s32(vaddq_s32(a0, c0))) / deq[o] + bias[0]);
+            x1[o + 1] = screlu(static_cast<float>(vaddvq_s32(vaddq_s32(a1, c1))) / deq[o + 1] + bias[1]);
+            x1[o + 2] = screlu(static_cast<float>(vaddvq_s32(vaddq_s32(a2, c2))) / deq[o + 2] + bias[2]);
+            x1[o + 3] = screlu(static_cast<float>(vaddvq_s32(vaddq_s32(a3, c3))) / deq[o + 3] + bias[3]);
         }
         for (; o < L2; ++o) {   // L2 % 4 tail (empty for L2 = 32)
             const std::int8_t* w = wbucket + static_cast<std::size_t>(o) * hl;
             int32x4_t acc4 = vdupq_n_s32(0);
             for (int i = 0; i < hl; i += 16) acc4 = vdotq_s32(acc4, vld1q_s8(h8 + i), vld1q_s8(w + i));
-            x1[o] = screlu(static_cast<float>(vaddvq_s32(acc4)) / DEQ + n.l1b[b * L2 + o]);
+            x1[o] = screlu(static_cast<float>(vaddvq_s32(acc4)) / deq[o] + n.l1b[b * L2 + o]);
         }
     }
 #elif defined(__AVX2__)
@@ -1573,7 +1581,7 @@ Value eval_quant_t(Context& cx, const Board& board) {
                               _mm256_add_epi32(a2, c2), _mm256_add_epi32(a3, c3)};
         const float* bias = n.l1b.data() + b * L2;
         for (int q = 0; q < 4; ++q) {   // the dense kernel's epilogue (A7), 8 lanes at a time
-            __m256 v = _mm256_add_ps(_mm256_div_ps(_mm256_cvtepi32_ps(s[q]), _mm256_set1_ps(DEQ)),
+            __m256 v = _mm256_add_ps(_mm256_div_ps(_mm256_cvtepi32_ps(s[q]), _mm256_loadu_ps(deq + 8 * q)),
                                      _mm256_loadu_ps(bias + 8 * q));
             v = _mm256_min_ps(_mm256_max_ps(v, _mm256_setzero_ps()), _mm256_set1_ps(1.0f));
             _mm256_storeu_ps(x1 + 8 * q, _mm256_mul_ps(v, v));
@@ -1615,9 +1623,9 @@ Value eval_quant_t(Context& cx, const Board& board) {
                 s2 += static_cast<int>(h8[i]) * w2[i]; s3 += static_cast<int>(h8[i]) * w3[i];
             }
             {   // 4-wide epilogue -- the same IEEE ops per lane as the scalar form
-                // (int->float, divide by DEQ, add bias, clamp to [0,1], square). x86 campaign A7: +1.04%.
+                // (int->float, divide by deq, add bias, clamp to [0,1], square). x86 campaign A7: +1.04%.
                 const __m128 sv = _mm_cvtepi32_ps(_mm_setr_epi32(s0, s1, s2, s3));
-                __m128 v = _mm_add_ps(_mm_div_ps(sv, _mm_set1_ps(DEQ)), _mm_loadu_ps(n.l1b.data() + b * L2 + o));
+                __m128 v = _mm_add_ps(_mm_div_ps(sv, _mm_loadu_ps(deq + o)), _mm_loadu_ps(n.l1b.data() + b * L2 + o));
                 v = _mm_min_ps(_mm_max_ps(v, _mm_setzero_ps()), _mm_set1_ps(1.0f));
                 _mm_storeu_ps(x1 + o, _mm_mul_ps(v, v));
             }
@@ -1626,7 +1634,7 @@ Value eval_quant_t(Context& cx, const Board& board) {
             const std::int8_t* w = wbucket + static_cast<std::size_t>(o) * hl;
             std::int32_t s = 0;
             for (int i = 0; i < hl; ++i) s += static_cast<int>(h8[i]) * w[i];
-            x1[o] = screlu(static_cast<float>(s) / DEQ + n.l1b[b * L2 + o]);
+            x1[o] = screlu(static_cast<float>(s) / deq[o] + n.l1b[b * L2 + o]);
         }
     }
 #else
@@ -1634,7 +1642,7 @@ Value eval_quant_t(Context& cx, const Board& board) {
         const std::int8_t* w = wbucket + static_cast<std::size_t>(o) * hl;
         std::int32_t s = 0;
         for (int i = 0; i < hl; ++i) s += static_cast<int>(h8[i]) * w[i];
-        x1[o] = screlu(static_cast<float>(s) / DEQ + n.l1b[b * L2 + o]);
+        x1[o] = screlu(static_cast<float>(s) / deq[o] + n.l1b[b * L2 + o]);
     }
 #endif
     const Value v = finish_body(n, x1, b);
@@ -1644,6 +1652,12 @@ Value eval_quant_t(Context& cx, const Board& board) {
 }  // namespace
 
 Value evaluate(Context& cx, const Board& board) {
+#if SC_HCE
+    // HCE label build: the hand-crafted eval stands in for the net (no net is loaded). No eval cache:
+    // the HCE reads the halfmove clock, which the position key does not hold.
+    (void)cx;
+    return hce::evaluate(board);
+#endif
     // EVC: the raw eval is a pure function of the position, and the search can ask for the same one again
     // (a node that returned before its TT store), as can another thread. A hit skips the eval and, on the
     // float path while the ply's accumulator is unread, its column pass too. The search sees the same value
@@ -1682,6 +1696,13 @@ void eval_cache_resize(int threads) {
 void eval_cache_clear() { std::memset(g_evc, 0, (g_evc_mask + 1) * sizeof(std::uint64_t)); }
 
 Value evaluate_pass(Context& cx, const Board& board) {
+#if SC_HCE
+    // The position after a pass, scored from the original side to move's point of view.
+    (void)cx;
+    Board passed = board;
+    passed.makeNullMove();
+    return static_cast<Value>(-hce::evaluate(passed));
+#endif
     return g_net.quant ? eval_quant_t<true>(cx, board) : eval_float_t<true>(cx, board);
 }
 
@@ -2315,6 +2336,7 @@ void acc_make_t(Context& cx, const Board& before, Move m, std::vector<AccT>& g_s
 
 // Dispatch acc_make to the active accumulator (quant int16 / float fixed-point int32).
 void acc_make(Context& cx, const Board& before, Move m) {
+    if constexpr (SC_HCE) { cx.ply = -1; return; }   // HCE label build: no accumulator
     if (g_net.quant)
         acc_make_t<Acc, std::int8_t>(cx, before, m, cx.stack, g_net.l0w_i8.data(), refresh_into);
     else
@@ -2329,6 +2351,7 @@ void acc_clear(Context& cx) { cx.ply = -1; }
 
 
 void acc_make_null(Context& cx) {
+    if constexpr (SC_HCE) { cx.ply = -1; return; }   // HCE label build: no accumulator
     if (cx.ply < 0 || cx.ply + 1 >= ACC_STACK) { cx.ply = -1; return; }
     const int hl = g_net.hl;
     if (g_net.quant) {
@@ -2370,3 +2393,5 @@ void acc_make_null() { acc_make_null(tl_context()); }
 void acc_unmake_null() { acc_unmake_null(tl_context()); }
 
 }  // namespace engine::nnue
+
+#endif  // !SC_V4

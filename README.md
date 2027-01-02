@@ -26,13 +26,13 @@ x86-64 (AVX2), and builds and runs anywhere with a C++20 compiler.
 
 ## Evaluation
 
-A custom NNUE: a HalfKAv2_hm input (king-bucketed and mirrored) extended with
-threat and pawn-pair features, a 512-wide accumulator, and int8 SIMD inference
+A custom NNUE: a HalfKA input (16 king buckets, mirrored, times 3 heavy-material blocks) extended with
+threat and pawn-pair features, a 768-wide accumulator, and int8 SIMD inference
 (NEON on Apple Silicon, AVX2 on x86-64).
 
 SimpleChess's first-gen network was trained on SimpleChess's HCE labels and game results. The HCE evaluated exclusively using code-written versions of human chess principles (e.g., outposts, passed pawns, bishop pair, etc.), matching the "simple chess" approach. Every subsequent generation blended HCE scores and NNUE scores until the NNUE surpassed the HCE in evaluation quality (tested via fixed-depth games). SimpleChess's NNUE is on generation 33 as of 3.7. Compared to the final HCE version of SimpleChess, 3.7 performs at roughly +800 elo. SimpleChess has never used and will never use outside labels during training. All improvements in NNUE performance come from SimpleChess's in-dev reinforcement learning.
 
-<p align="center"><img src="assets/nnue-architecture.svg" alt="The SimpleChess network: king-bucketed HalfKA, threat and pawn-pair inputs (72,048 per side) feed one 512-wide accumulator per side with shared int8 weights; clipped ReLU and a pairwise product give 256 per side, concatenated to 512; one of eight layer stacks, picked by piece count, maps 512 to 32 to 32 to 1 with squared clipped ReLU; the evaluation is 400 times the output" width="100%"></p>
+<p align="center"><img src="assets/nnue-architecture.svg" alt="The SimpleChess network: king-bucketed HalfKA in three material blocks, threat and pawn-pair inputs (101,232 per side) feed one 768-wide accumulator per side with shared int8 weights; clipped ReLU and a pairwise product give 384 per side, concatenated to 768; one of eight layer stacks, picked by piece count, maps 768 to 32, clipped ReLU and its square to 64, 64 to 32, the same activation to 64, and both 64-wide blocks to 1, plus a skip from the first layer; the evaluation is 400 times the output" width="100%"></p>
 
 ## Features
 
@@ -65,7 +65,7 @@ make clean
 For the fastest (shipping) binary, use the profile-guided build:
 
 ```sh
-make profile-build PGO_NET=nets/SCNNUEv3-2026-11-04.scn5
+make profile-build PGO_NET=nets/SCNNUEv4-2026-12-28.scnnue
 ```
 
 The release build uses `-O3 -flto -mcpu=native`; retarget the architecture with,
@@ -75,7 +75,7 @@ any AVX2 machine (Haswell or newer) use `make ARCH="-march=x86-64-v3"`.
 `profile-build` additionally needs Python 3 with
 [python-chess](https://pypi.org/project/chess/) (`pip install chess`) for its
 training workload. A `CMakeLists.txt` is provided for IDE / CMake users.
-`make EMBED_NET=nets/SCNNUEv3-2026-11-04.scn5` bakes the network into the executable
+`make EMBED_NET=nets/SCNNUEv4-2026-12-28.scnnue` bakes the network into the executable
 for a single-file deployment; a newer net beside the binary still takes precedence.
 
 **Android (arm64).** The repository's GitHub Actions workflow
@@ -99,7 +99,7 @@ go depth 12
 ```
 
 The network is discovered automatically at startup: the engine loads the newest
-`SCNNUEv3-<YYYY-MM-DD>.scn5` found next to the binary or under `nets/` — the
+`SCNNUEv4-<YYYY-MM-DD>.scnnue` found next to the binary or under `nets/` — the
 current net ships in the repo, so the engine runs out of the box. There is no
 fallback evaluation: if no network can be loaded the engine exits with an error.
 Point the `EvalFile` option at another file to use a different network.
@@ -116,19 +116,27 @@ Point the `EvalFile` option at another file to use a different network.
 | `UCI_ShowWDL` | false | add `wdl W D L` (win/draw/loss chances per mille for the side to move) to every scored `info` line |
 | `NormalizeScore` | true | report `cp` normalized so that 100 cp is a 50% win chance at the position's material; false = the raw search score |
 | `UCI_Chess960` | false | Chess960 / FRC / DFRC: castling moves are sent and received king-to-rook (`e1h1`); FENs may carry X-FEN (`KQkq`) or Shredder (`HAha`) castling fields |
+| `SolverMode` | false | for hard puzzles and studies with `go infinite`: slower and wider search, tuned on puzzles; not for timed games |
+| `DeepAnalysisMode` | false | for analyzing games at minutes per move: SolverMode with less pruning; runs instead of it when both are on |
 | `OwnBook` | false | opt in to a Polyglot book (none ships) |
 | `Book File` | *(none)* | path to a Polyglot book, if you supply one |
-| `EvalFile` | *(newest `SCNNUEv3-<date>.scn5`)* | network file to load |
+| `EvalFile` | *(newest `SCNNUEv4-<date>.scnnue`)* | network file to load |
 | `RootNoise` | 0 | root-move score jitter (cp) for varied play |
 | `SyzygyPath` | *(none)* | directory of Syzygy WDL tables (`*.rtbw`); probing is off until set |
 | `SyzygyProbeDepth` | 1 | minimum remaining depth for an interior probe |
 | `SyzygyProbeLimit` | 7 | probe only with this many pieces or fewer |
 | `Syzygy50MoveRule` | true | treat cursed wins / blessed losses as draws |
 
+**Memory besides `Hash`.** The engine also keeps an evaluation cache that `Hash` does not include: 16 MB on Arm
+(Apple Silicon, Android) or 64 MB on x86, times `Threads` rounded up to a power of two, so 128 MB on Arm and 512 MB on
+x86 at 8 threads. It is cleared at every new game.
+
 **Score and win/draw/loss.** The reported `cp` is normalized by default: 100 cp means the side to move
 wins half the time at the material on the board. The raw search score at which that happens falls from
-about 6.6 pawns in bare endgames to 1.6 pawns with a full board, so normalized scores read smaller than
-raw ones, the more so with less material; set `NormalizeScore` to false for the raw score. With
+about 5.5 pawns in bare endgames to 1.9 pawns with a full board, so normalized scores mostly read smaller
+than raw ones, the more so with less material. The scale also bends around that point: twice the raw score
+of 1.00 shows as 1.85 with a full board, 2.05 in a middlegame and 2.60 in an endgame. Set `NormalizeScore`
+to false for the raw score. With
 `UCI_ShowWDL` on, each scored `info` line also carries the side to move's chances in per mille, e.g.
 `score cp 36 wdl 335 477 188`. Both come from a logistic model in the raw score whose centre and width
 depend on the material, fitted on the engine's own self-play for the shipped network, so with
@@ -137,13 +145,13 @@ another `EvalFile` the numbers are not calibrated. Mates and tablebase results r
 
 ## The network
 
-`nets/SCNNUEv3-2026-11-04.scn5` is the pre-quantized int8 playing network (file
-magic `SCN5`), committed to the repo so the engine works immediately after a
-clone or "Download ZIP." Nets are named `SCNNUEv<MAJOR>-<YYYY-MM-DD>.scn5`
+`nets/SCNNUEv4-2026-12-28.scnnue` is the pre-quantized int8 playing network (file
+magic `SCNQ`), committed to the repo so the engine works immediately after a
+clone or "Download ZIP." Nets are named `SCNNUEv<MAJOR>-<YYYY-MM-DD>.scnnue`
 (engine major + export date) and the engine loads the newest one it finds; the
 repo always ships only the latest network — older nets are available from older
-releases. It is trained on 4.29 billion positions from the engine's own self-play;
-the trainer and training data are developed separately and are not part of this
+releases. It is trained on 8.40 billion positions from self-play and games against other engines, all
+labelled by SimpleChess itself; the trainer and training data are developed separately and are not part of this
 repository.
 
 ## License

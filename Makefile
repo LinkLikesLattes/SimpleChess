@@ -50,9 +50,14 @@ VERSION_FS   := $(subst .,-,$(VERSION))
 # MAJOR owns many dated nets and the engine discovers the newest one at startup
 # (src/uci.cpp). The build only needs the MAJOR; the date lives in the filename.
 NET_MAJOR := $(word 1,$(subst ., ,$(VERSION)))
+# V4=1 / V4=0: the SCNNUEv4 network (src/nnue_v4.cpp, nets SCNNUEv4-<YYYY-MM-DD>.scnnue) or the 3.x one,
+# whatever the VERSION. Default 1: the working net is SCNNUEv4 (promoted 2026-12-16); V4=0 builds the 3.x network.
+# See src/nnue.hpp.
+V4 ?= 1
 VERSION_DEFS := -DSC_VERSION='"$(VERSION)"' -DSC_VERSION_FS='"$(VERSION_FS)"' \
                 -DSC_NET_MAJOR=$(NET_MAJOR) \
-                -DSC_BUILD_DATE='"$(BUILD_DATE)"'
+                -DSC_BUILD_DATE='"$(BUILD_DATE)"' \
+                $(if $(V4),-DSC_V4=$(V4),)
 
 # Apple Silicon: -mcpu=native lets clang target this exact core (M1/M2/M3/M4).
 # On x86 clang, -mcpu= is only an -mtune alias (no ISA level!), so a bare `make`
@@ -95,8 +100,17 @@ $(BUILD_DIR)/%.o: $(SRC_DIR)/%.cpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $(VERSION_DEFS) $(EMBED_DEFS) -MMD -MP -c $< -o $@
 
 # Rebuild when the version string or the build recipe changes so the baked-in
-# identity never goes stale.
-$(OBJECTS): VERSION Makefile
+# identity never goes stale, and when the compile line changes (CXX, CXXFLAGS with
+# EXTRA, the version and embed defines): the stamp holds the line and is rewritten
+# only when it differs, so a build with other flags in the same BUILD_DIR recompiles
+# every object and an unchanged rebuild compiles nothing.
+COMPILE_LINE = $(CXX) $(CXXFLAGS) $(VERSION_DEFS) $(EMBED_DEFS)
+$(BUILD_DIR)/compile-line: FORCE | $(BUILD_DIR)
+	@LINE='$(subst ','\'',$(COMPILE_LINE))'; \
+	if [ "$$LINE" != "`cat $@ 2>/dev/null`" ]; then printf '%s\n' "$$LINE" > $@; fi
+.PHONY: FORCE
+FORCE:
+$(OBJECTS): VERSION Makefile $(BUILD_DIR)/compile-line
 ifneq ($(EMBED_NET),)
 $(BUILD_DIR)/embed_net.o: $(EMBED_NET)
 endif
@@ -116,7 +130,7 @@ run: all
 # instrument -> run workload -> rebuild with -fprofile-use). Measured at or above
 # the plain LTO build, so it's the kept build for the engine. Provide a net so the
 # NNUE paths get profiled; weights don't matter, only executed code paths.
-#   make profile-build PGO_NET=nets/SCNNUEv3-2026-11-04.scn5
+#   make profile-build PGO_NET=nets/SCNNUEv4-2026-12-28.scnnue
 LLVM_PROFDATA ?= $(shell xcrun --find llvm-profdata 2>/dev/null || echo llvm-profdata)
 # Sibling of BUILD_DIR (NOT nested) so the phase-3 "rm -rf BUILD_DIR" cannot wipe
 # the profile we just merged.
@@ -150,7 +164,8 @@ profile-build:
 	@$(MAKE) SRC_DIR=$(SRC_DIR) BUILD_DIR=$(BUILD_DIR) EXE=$(EXE) \
 	         EXTRA="$(EXTRA) -fprofile-use=$(PGO_ABS)/prof.profdata -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled" \
 	         LDFLAGS="$(LDFLAGS) -fprofile-use=$(PGO_ABS)/prof.profdata" all
-	@echo ">> PGO build complete: ./$(EXE)"
+	@rm -rf $(BUILD_DIR) $(PGO_DIR)
+	@echo ">> PGO build complete: ./$(EXE) (build and profile dirs removed)"
 
 version:
 	@echo "Simple Chess $(VERSION)"

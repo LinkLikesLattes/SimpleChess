@@ -39,7 +39,7 @@ concurrency:
 jobs:
   build:
     name: ${{ matrix.variant }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04   # newer images have no qemu-user-static package, which the run-test needs
     strategy:
       fail-fast: false
       matrix:
@@ -82,7 +82,7 @@ jobs:
       - name: Build (-march=${{ matrix.march }})
         run: |
           set -euo pipefail
-          NET=$(ls nets/SCNNUEv*.scn5 | head -1); test -n "$NET" || { echo "::error::no net in nets/"; exit 1; }
+          NET=$(ls nets/SCNNUEv*.scnnue | head -1); test -n "$NET" || { echo "::error::no net in nets/"; exit 1; }
           echo "embedding $NET"
           make -j"$(nproc)" CXX="${{ steps.ndk.outputs.cxx }}" ARCH="-march=${{ matrix.march }}" \
                EXTRA="-DSC_DEFAULT_HASH=64" EMBED_NET="$NET" LDFLAGS="-flto -pthread -static" 2>&1 | tee build.log

@@ -134,6 +134,10 @@ class TranspositionTable {
 #if defined(_WIN32)
     std::size_t  alloc_bytes_   = 0;      // VirtualAlloc reservation size (for VirtualFree)
     bool         large_pages_   = false;  // clusters_ came from MEM_LARGE_PAGES
+    bool         os_pages_      = false;  // TTF: clusters_ came from a plain VirtualAlloc
+#else
+    std::size_t  alloc_bytes_   = 0;      // TTF: mmap length (for munmap)
+    bool         os_pages_      = false;  // TTF: clusters_ came from an anonymous mmap
 #endif
     std::uint8_t generation_    = 0;  // low 5 bits are the current search age
     std::uint16_t epoch_        = 0;  // TTE: bumped by clear()

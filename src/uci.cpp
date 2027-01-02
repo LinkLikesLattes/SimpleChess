@@ -9,6 +9,7 @@
 #include "uci.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -18,10 +19,12 @@
 #include <limits>
 #include <iostream>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
 #include "embed_net.hpp"
+#include "hce.hpp"
 #include "io.hpp"
 #include "nnue.hpp"
 #include "syzygy.hpp"
@@ -46,13 +49,35 @@ namespace engine {
 // hand-crafted-eval fallback (removed in 3.0.0): a netless engine is not this
 // engine. Point EvalFile at a file to use any other net explicitly (e.g. a
 // float ".scn4").
+//
+// From major 4 (SCNNUEv4, nnue_v4.cpp) the playing net is "SCNNUEv<MAJOR>-<YYYY-MM-DD>.scnnue" (int8, magic
+// "SCNQ"); its float form ".scnnuefl" (magic "SCNF") loads through EvalFile. A V4 build made before VERSION
+// reaches 4 (make V4=1) looks for major 4.
+#if SC_V4 && SC_NET_MAJOR < 4
+static constexpr int kNetMajor = 4;
+#else
 static constexpr int kNetMajor = SC_NET_MAJOR;
+#endif
+#if SC_V4
+#define SC_NET_SUFFIX ".scnnue"
+#else
+#define SC_NET_SUFFIX ".scn5"
+#endif
 static constexpr int kMaxHashMb = 4096;  // the advertised Hash maximum, in MB
+
+// gengame/revgame with a depth below 1 searched each position for the 50 ms of an absent clock, so the
+// labels depended on machine load. SC_GEN_DEPTH1 refuses such a depth: the end marker and an info string.
+#ifndef SC_GEN_DEPTH1
+#define SC_GEN_DEPTH1 1
+#endif
 
 UCI::UCI(std::filesystem::path exe_dir) : search_(tt_), exe_dir_(std::move(exe_dir)) {
     hash_mb_ = tt_.resize(hash_mb_);
     board_ = Board(chess::constants::STARTPOS);
-    try_load_default_net();
+    if constexpr (SC_HCE)   // HCE label build: the hand-crafted eval, no network
+        std::cout << "info string HCE build: hand-crafted eval, no NNUE net" << std::endl;
+    else
+        try_load_default_net();
 }
 
 // Parse the {major, ...} version vector out of a net filename. Accepts the dated
@@ -64,7 +89,7 @@ UCI::UCI(std::filesystem::path exe_dir) : search_(tt_), exe_dir_(std::move(exe_d
 // minor within the same major, so a dated net supersedes a same-major legacy net.
 static std::vector<int> net_version_of(const std::string& filename) {
     static constexpr const char* kPrefix = "SCNNUEv";
-    static constexpr const char* kSuffix = ".scn5";  // threats playing format (int8 SCN5; see header note)
+    static constexpr const char* kSuffix = SC_NET_SUFFIX;  // the playing format (int8; see header note)
     const std::size_t plen = std::char_traits<char>::length(kPrefix);
     const std::size_t slen = std::char_traits<char>::length(kSuffix);
     if (filename.size() <= plen + slen) return {};
@@ -87,6 +112,24 @@ static std::vector<int> net_version_of(const std::string& filename) {
     return parts;
 }
 
+// Net discovery used path::string(), which on Windows converts through the ANSI code page and throws for a
+// character outside it: started from a folder named outside the code page, or with such a file name in a
+// searched folder, the engine terminated. SC_NET_WPATH keeps paths as paths: the loader opens the path itself,
+// names are matched and printed as UTF-8, and the directory walk advances with increment(ec).
+#ifndef SC_NET_WPATH
+#define SC_NET_WPATH 1
+#endif
+#if SC_NET_WPATH
+static std::string path_text(const std::filesystem::path& p) {
+    const std::u8string s = p.u8string();
+    return std::string(s.begin(), s.end());
+}
+static bool load_net_file(const std::filesystem::path& p) { return nnue::load(p); }
+#else
+static std::string path_text(const std::filesystem::path& p) { return p.string(); }
+static bool load_net_file(const std::filesystem::path& p) { return nnue::load(p.string()); }
+#endif
+
 void UCI::try_load_default_net() {
     // The directories a net may live in, most specific first.
     const std::filesystem::path dirs[] = {
@@ -107,6 +150,22 @@ void UCI::try_load_default_net() {
         std::filesystem::path path;  // empty = the embedded net
     };
     std::vector<Candidate> own, low;
+#if SC_NET_WPATH
+    std::vector<std::filesystem::path> seen;  // the same directory can be listed twice (nets/ vs exe/nets)
+    for (const auto& dir : dirs) {
+        std::error_code ec;
+        for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+            const std::filesystem::path& p = it->path();
+            std::vector<int> ver = net_version_of(path_text(p.filename()));
+            if (ver.empty() || ver[0] > kNetMajor) continue;
+            std::error_code cec;
+            std::filesystem::path key = std::filesystem::weakly_canonical(p, cec);
+            if (std::find(seen.begin(), seen.end(), key) != seen.end()) continue;
+            seen.push_back(std::move(key));
+            (ver[0] == kNetMajor ? own : low).push_back({std::move(ver), p});
+        }
+    }
+#else
     std::vector<std::string> seen;  // the same directory can be listed twice (nets/ vs exe/nets)
     for (const auto& dir : dirs) {
         std::error_code ec;
@@ -121,6 +180,7 @@ void UCI::try_load_default_net() {
             (ver[0] == kNetMajor ? own : low).push_back({std::move(ver), entry.path()});
         }
     }
+#endif
     if (embed::net_size() > 0) {
         std::vector<int> ver = net_version_of(std::string(embed::net_name()));
         if (!ver.empty() && ver[0] <= kNetMajor)
@@ -141,12 +201,12 @@ void UCI::try_load_default_net() {
                               << sync_endl;
                     return true;
                 }
-            } else if (nnue::load(c.path.string())) {
-                sync_cout << "info string NNUE loaded: " << c.path.string() << note << sync_endl;
+            } else if (load_net_file(c.path)) {
+                sync_cout << "info string NNUE loaded: " << path_text(c.path) << note << sync_endl;
                 return true;
             }
             sync_cout << "info string NNUE load FAILED: "
-                      << (c.path.empty() ? std::string(embed::net_name()) : c.path.string())
+                      << (c.path.empty() ? std::string(embed::net_name()) : path_text(c.path))
                       << " -- trying the next-newest net" << sync_endl;
         }
         return false;
@@ -158,14 +218,14 @@ void UCI::try_load_default_net() {
     // 2. Transition fallback: no own-major net loads -> the newest loadable LOWER-major
     //    net (e.g. the pre-3.0 "SCNNUEv2-5.scn5", same SCN5 architecture), and SAY SO.
     const std::string low_note = "  (no SCNNUEv" + std::to_string(kNetMajor) +
-                                 "-<date>.scn5 found for version " SC_VERSION "; using newest available)";
+                                 "-<date>" SC_NET_SUFFIX " found for version " SC_VERSION "; using newest available)";
     if (try_list(low, low_note)) return;
 
     // 3. Nothing loaded. There is NO hand-crafted-eval fallback in 3.0.0: a netless
     //    engine is a different, weaker program and every tool here depends on the
     //    net. Fail loudly instead of silently playing without it.
     std::cerr << "FATAL: no NNUE net could be loaded (looked for SCNNUEv" << kNetMajor
-              << "-<YYYY-MM-DD>.scn5 in nets/ and beside the binary). This engine does "
+              << "-<YYYY-MM-DD>" SC_NET_SUFFIX " in nets/ and beside the binary). This engine does "
                  "not run without its network -- place a net there or point EvalFile at one."
               << std::endl;
     std::exit(1);
@@ -174,7 +234,11 @@ void UCI::try_load_default_net() {
 
 void UCI::handle_uci() const {
     const std::lock_guard<std::mutex> lock(io_mutex());  // one block: id, options, uciok
+#if SC_HCE
+    std::cout << "id name " << kEngineName << " HCE\n";
+#else
     std::cout << "id name " << kEngineName << '\n';
+#endif
     std::cout << "id author " << kEngineAuthor << '\n';
 
     // Advertise supported options with their type/range so GUIs can render them.
@@ -189,11 +253,13 @@ void UCI::handle_uci() const {
     std::cout << "option name UCI_ShowWDL type check default false\n";
     // Only when the WDL model normalizes the reported cp (wdl.hpp kCpNorm): off = the raw internal score.
     if constexpr (kCpNorm) std::cout << "option name NormalizeScore type check default true\n";
+    std::cout << "option name SolverMode type check default false\n";
+    std::cout << "option name DeepAnalysisMode type check default false\n";
     std::cout << "option name Clear Hash type button\n";
     std::cout << "option name OwnBook type check default false\n";
     std::cout << "option name Book File type string default <empty>\n";
     std::cout << "option name EvalFile type string default SCNNUEv"
-              << kNetMajor << "-<YYYY-MM-DD>.scn5\n";
+              << kNetMajor << "-<YYYY-MM-DD>" SC_NET_SUFFIX "\n";
     std::cout << "option name RootNoise type spin default 0 min 0 max 200\n";
     std::cout << "option name SyzygyPath type string default <empty>\n";
     std::cout << "option name SyzygyProbeDepth type spin default 1 min 1 max 100\n";
@@ -217,10 +283,63 @@ void UCI::handle_newgame() {
     search_.new_game();  // joins any running search, clears history heuristics
     tt_.clear();
     set_fen(board_, chess::constants::STARTPOS);  // cannot fail
+    book_ep_ = Square::NO_SQ;
+#if SC_POS_TAIL
+    pos_valid_ = false;
+#endif
 }
+
+// In standard chess the FEN parser grants K/Q (k/q) with any rook on that side and the king anywhere on its rank,
+// so a FEN with stale castling rights gave illegal castling moves. SC_FEN_CASTLE keeps a right only with the king
+// on e1 (e8) and the rook on h1/a1 (h8/a8): the FEN's castling field is rewritten before parsing.
+#ifndef SC_FEN_CASTLE
+#define SC_FEN_CASTLE 1
+#endif
+#if SC_FEN_CASTLE
+static std::string standard_castling(std::string_view fen) {
+    std::vector<std::string> f;
+    std::istringstream       ss{std::string(fen)};
+    for (std::string t; ss >> t;) f.push_back(t);
+    if (f.size() < 3) return std::string(fen);
+    char sq[64] = {};
+    int  r = 7, c = 0;
+    for (const char ch : f[0]) {
+        if (ch == '/') {
+            --r;
+            c = 0;
+        } else if (ch >= '1' && ch <= '8') {
+            c += ch - '0';
+        } else {
+            if (r >= 0 && r < 8 && c < 8) sq[r * 8 + c] = ch;
+            ++c;
+        }
+    }
+    const auto at = [&sq](int file, int rank) { return sq[rank * 8 + file]; };
+    std::string cr;
+    for (const char ch : f[2]) {
+        const bool keep = ch == 'K'   ? at(4, 0) == 'K' && at(7, 0) == 'R'
+                          : ch == 'Q' ? at(4, 0) == 'K' && at(0, 0) == 'R'
+                          : ch == 'k' ? at(4, 7) == 'k' && at(7, 7) == 'r'
+                          : ch == 'q' ? at(4, 7) == 'k' && at(0, 7) == 'r'
+                                      : true;   // anything else: as before (the standard parser skips it)
+        if (keep) cr += ch;
+    }
+    f[2] = cr.empty() ? "-" : cr;
+    std::string out;
+    for (const auto& t : f) {
+        if (!out.empty()) out += ' ';
+        out += t;
+    }
+    return out;
+}
+#endif
 
 bool UCI::set_fen(Board& out, std::string_view fen) const {
     Board b;
+#if SC_FEN_CASTLE
+    const std::string checked = chess960_ ? std::string() : standard_castling(fen);
+    if (!chess960_) fen = checked;
+#endif
     const bool ok = chess960_ ? b.setXfen(fen) : b.setFen(fen);
     if (!ok) return false;
     // Refuse positions the engine is not built for, instead of crashing later:
@@ -256,6 +375,25 @@ Move parse_move(const Board& b, std::string tok) {
     return Move(Move::NO_MOVE);
 }
 
+// The square a double pawn push passes over, else none: the en-passant square of the Polyglot book key (book_ep_),
+// set whether or not the capture is legal.
+[[nodiscard]] Square double_push_ep(const Board& before, const Move m) noexcept {
+    if (before.at(m.from()).type() != PieceType::PAWN || std::abs(m.to().index() - m.from().index()) != 16)
+        return Square::NO_SQ;
+    return m.to().ep_square();
+}
+
+// A FEN's en-passant field as written, else none: setFen() drops a square whose capture is illegal, and the Polyglot
+// key still counts it. Only a square on the rank a pawn of the side not to move has just passed over is taken.
+[[nodiscard]] Square fen_ep_field(const std::string& fen) {
+    std::istringstream ss(fen);
+    std::string        placement, stm, castling, ep;
+    if (!(ss >> placement >> stm >> castling >> ep) || ep.size() != 2 || ep[0] < 'a' || ep[0] > 'h')
+        return Square::NO_SQ;
+    if (!((stm == "w" && ep[1] == '6') || (stm == "b" && ep[1] == '3'))) return Square::NO_SQ;
+    return Square(std::string_view(ep));
+}
+
 // Bulk-counted perft: the leaves are the legal-move count one ply above the horizon.
 std::uint64_t perft_count(Board& b, int depth) {
     Movelist ml;
@@ -270,6 +408,16 @@ std::uint64_t perft_count(Board& b, int depth) {
     return n;
 }
 }  // namespace
+
+// The mode that the two options ask for together, whatever order they came in. What another mode has learned (hash,
+// histories) rests on its own pruning, so a change starts clean.
+void UCI::apply_mode() {
+    const SearchMode mode = deep_mode_ ? kModeDeep : solver_mode_ ? kModeSolver : kModeNormal;
+    if (mode == search_.mode()) return;
+    search_.set_mode(mode);
+    search_.new_game();
+    tt_.clear();
+}
 
 void UCI::handle_setoption(std::istringstream& is) {
     // Grammar: setoption name <name...> [value <value...>]
@@ -341,8 +489,16 @@ void UCI::handle_setoption(std::istringstream& is) {
         // Win/draw/loss per mille in the info lines (display only; see wdl.hpp).
         set_show_wdl(iequals(value, "true") || value == "1");
     } else if (kCpNorm && iequals(name, "NormalizeScore")) {
-        // Reported cp = 100 * v / a(root material) (wdl.hpp normalized_cp); display only.
+        // Reported cp: 100 = a 50% win chance at the root's material (wdl.hpp normalized_cp); display only.
         set_cp_norm(iequals(value, "true") || value == "1");
+    } else if (iequals(name, "SolverMode")) {
+        // Search constants tuned to solve hard puzzles (solver_params.hpp) instead of to win games.
+        solver_mode_ = iequals(value, "true") || value == "1";
+        apply_mode();
+    } else if (iequals(name, "DeepAnalysisMode")) {
+        // SolverMode without the guessed pruning (deep_params.hpp), for minutes per move.
+        deep_mode_ = iequals(value, "true") || value == "1";
+        apply_mode();
     } else if (iequals(name, "Clear Hash")) {
         search_.stop();
         search_.wait();
@@ -361,7 +517,9 @@ void UCI::handle_setoption(std::istringstream& is) {
         // static evals are the OLD net's and would feed improving / pass-eval as this net's.
         search_.stop();
         search_.wait();
-        if (nnue::load(value)) {
+        if constexpr (SC_HCE)
+            sync_cout << "info string HCE build: EvalFile ignored: " << value << sync_endl;
+        else if (nnue::load(value)) {
             tt_.clear();
             sync_cout << "info string NNUE loaded: " << value << sync_endl;
         } else
@@ -404,12 +562,118 @@ void UCI::handle_setoption(std::istringstream& is) {
 }
 
 void UCI::handle_position(std::istringstream& is) {
+#if SC_POS_TAIL
+    std::string rest;   // the command after "position", as sent
+    std::getline(is, rest);
+    // The next whitespace-separated token from i on: [b, i).
+    const auto next_token = [&rest](std::size_t& i, std::size_t& b) {
+        while (i < rest.size() && std::isspace(static_cast<unsigned char>(rest[i]))) ++i;
+        b = i;
+        while (i < rest.size() && !std::isspace(static_cast<unsigned char>(rest[i]))) ++i;
+        return i > b;
+    };
+    const auto is_word = [&rest](std::size_t b, std::size_t e, const char* w) {
+        return rest.compare(b, e - b, w) == 0;
+    };
+    std::size_t i = 0, b = 0;
+
+    // The last command's text and then only whitespace and moves: board_ holds that position, apply the rest.
+    if (pos_valid_ && chess960_ == pos_960_ && rest.size() >= pos_text_.size() &&
+        rest.compare(0, pos_text_.size(), pos_text_) == 0 &&
+        (rest.size() == pos_text_.size() || std::isspace(static_cast<unsigned char>(rest[pos_text_.size()])))) {
+        i               = pos_text_.size();
+        std::size_t end = i;
+        bool        ok  = true;
+        if (!pos_moves_) {   // a FEN or startpos without moves: only "moves" may follow here
+            std::size_t j = i;
+            if (next_token(j, b)) {
+                ok = is_word(b, j, "moves");
+                if (ok) i = end = j;
+            }
+        }
+        if (ok) {
+            while (next_token(i, b)) {
+                const Move m = parse_move(board_, rest.substr(b, i - b));
+                if (m == Move(Move::NO_MOVE)) {
+                    sync_cout << "info string position: illegal move '" << rest.substr(b, i - b) << "' at ply "
+                              << pos_count_ << " -- ignoring it and the rest" << sync_endl;
+                    break;
+                }
+                book_ep_ = double_push_ep(board_, m);
+                board_.makeMove(m);
+                ++pos_count_;
+                end = i;
+            }
+            if (end > pos_text_.size() && !pos_moves_) pos_moves_ = true;
+            pos_text_.assign(rest, 0, end);
+            return;
+        }
+    }
+
+    // In full, as below (#else): startpos or a FEN, then "moves" and the moves up to the first illegal one.
+    if (!next_token(i, b)) return;  // malformed
+    Board       board;
+    Square      book_ep   = Square::NO_SQ;
+    std::size_t text_end  = i;
+    bool        has_moves = false;
+    if (is_word(b, i, "startpos")) {
+        set_fen(board, chess::constants::STARTPOS);  // cannot fail
+        std::size_t j = i;
+        if (next_token(j, b)) {  // one token is consumed here; only "moves" brings moves
+            has_moves = is_word(b, j, "moves");
+            i         = has_moves ? j : rest.size();
+            if (has_moves) text_end = j;
+        }
+    } else if (is_word(b, i, "fen")) {
+        std::string fen;
+        while (next_token(i, b)) {
+            if (is_word(b, i, "moves")) {
+                has_moves = true;
+                break;
+            }
+            fen.append(rest, b, i - b);
+            fen += ' ';
+        }
+        text_end = i;
+        if (!set_fen(board, fen)) {
+            sync_cout << "info string position: unparseable or illegal FEN '" << fen << "' -- position unchanged"
+                      << sync_endl;
+            return;
+        }
+        book_ep = fen_ep_field(fen);
+    } else {
+        return;  // malformed
+    }
+    int applied = 0;
+    if (has_moves) {
+        while (next_token(i, b)) {
+            const Move m = parse_move(board, rest.substr(b, i - b));
+            if (m == Move(Move::NO_MOVE)) {
+                sync_cout << "info string position: illegal move '" << rest.substr(b, i - b) << "' at ply " << applied
+                          << " -- ignoring it and the rest" << sync_endl;
+                break;
+            }
+            book_ep = double_push_ep(board, m);
+            board.makeMove(m);
+            ++applied;
+            text_end = i;
+        }
+    }
+    board_   = board;
+    book_ep_ = book_ep;
+    pos_text_.assign(rest, 0, text_end);
+    pos_moves_ = has_moves;
+    pos_count_ = applied;
+    pos_960_   = chess960_;
+    pos_valid_ = true;
+#else
     std::string token;
     is >> token;
 
     // Build into a local board and install it at the end: an unparseable FEN leaves the
     // current position untouched, and a bad move keeps every move applied before it.
-    Board board;
+    Board  board;
+    Square book_ep = Square::NO_SQ;
     if (token == "startpos") {
         set_fen(board, chess::constants::STARTPOS);  // cannot fail
         is >> token;  // consume optional "moves"
@@ -425,6 +689,7 @@ void UCI::handle_position(std::istringstream& is) {
                       << sync_endl;
             return;
         }
+        book_ep = fen_ep_field(fen);
         // token now holds "moves" (or is exhausted).
     } else {
         return;  // malformed
@@ -439,11 +704,14 @@ void UCI::handle_position(std::istringstream& is) {
                           << " -- ignoring it and the rest" << sync_endl;
                 break;
             }
+            book_ep = double_push_ep(board, m);
             board.makeMove(m);
             ++applied;
         }
     }
-    board_ = board;
+    board_   = board;
+    book_ep_ = book_ep;
+#endif
 }
 
 void UCI::handle_go(std::istringstream& is) {
@@ -519,7 +787,7 @@ void UCI::handle_go(std::istringstream& is) {
     // a canned opening reply. A `searchmoves` restriction also skips the book, and so does
     // `go ponder`: a book reply would be a bestmove before ponderhit/stop.
     if (own_book_ && book_.loaded() && !limits.infinite && !limits.ponder && limits.searchmoves.empty()) {
-        const Move book_move = book_.probe(board_);
+        const Move book_move = book_.probe(board_, book_ep_);
         if (book_move != Move(Move::NO_MOVE)) {
             sync_cout << "info string book move" << sync_endl;
             sync_cout << "bestmove " << chess::uci::moveToUci(book_move, board_.chess960()) << sync_endl;
@@ -529,6 +797,8 @@ void UCI::handle_go(std::istringstream& is) {
 
     limits.move_overhead_ms = move_overhead_;  // the parsed `Move Overhead` option, now honoured
     limits.multipv          = multipv_;        // principal variations to report
+    if (search_.mode() != kModeNormal)
+        sync_cout << "info string mode: " << (search_.mode() == kModeDeep ? "deep analysis" : "solver") << sync_endl;
     search_.start(board_, limits);
 }
 
@@ -546,24 +816,41 @@ void write_gen_score(std::ostream& out, Value sc) {
 }  // namespace
 
 void UCI::handle_gengame(std::istringstream& is) {
-    // gengame <depth> <maxplies> <fen...>
+    // gengame <depth> <maxplies> [stopmen <n>] <fen...>
     // Plays a full game internally from <fen>, greedy (bestmove) each ply, and
     // streams "genply <uci> <cp X|mate Y>" per non-terminal ply, then "genend".
     // Each ply is a fixed-depth search identical to the self-play generator's per-ply analyse
     // (single thread, TT carried across plies, RootNoise 0) -> same moves+scores,
     // so Python rebuilds byte-identical training records without per-ply UCI cost.
-    int depth = 8, maxplies = 300;
+    // stopmen: a game that starts with more than n men ends, unsearched, at the first position with n or
+    // fewer that a WDL table answers exactly (no castling rights, clock at 0: in practice the capture that
+    // reaches n men). The caller takes the result from the tables; the searches themselves are unchanged.
+    int depth = 8, maxplies = 300, stop_men = 0;
     is >> depth >> maxplies;
+#if SC_GEN_DEPTH1
+    if (depth < 1) {
+        sync_cout << "info string gengame: depth " << depth << " refused, it must be 1 or more" << sync_endl;
+        sync_cout << "genend" << sync_endl;
+        return;
+    }
+#endif
     std::string fen;
     std::getline(is, fen);
     const std::size_t start = fen.find_first_not_of(" \t");
     if (start == std::string::npos) { sync_cout << "genend" << sync_endl; return; }
     fen = fen.substr(start);
+    if (fen.rfind("stopmen ", 0) == 0) {
+        std::istringstream rest(fen.substr(8));
+        rest >> stop_men >> std::ws;
+        std::getline(rest, fen);
+    }
 
     Board board;
     if (!set_fen(board, fen)) { sync_cout << "genend" << sync_endl; return; }
     SearchLimits limits;
     limits.depth = depth;
+
+    if (board.occ().count() <= stop_men) stop_men = 0;  // an ending from the start is played out
 
     std::ostringstream out;
     search_.stop();  // a still-running `go` must finish and print its bestmove before
@@ -576,8 +863,14 @@ void UCI::handle_gengame(std::istringstream& is) {
         // of searches as the old per-ply loop and leaves the shared TT in the same state.
         if (board.isRepetition(2) || board.isHalfMoveDraw() || board.isInsufficientMaterial())
             break;
+        if (board.occ().count() <= stop_men && board.halfMoveClock() == 0 && board.castlingRights().isEmpty())
+            break;
+#if SC_GEN_INLINE
+        search_.run(board, limits);
+#else
         search_.start(board, limits);
         search_.wait();
+#endif
         const Move bm = search_.gen_best_move();
         if (bm == Move(Move::NO_MOVE)) break;  // checkmate / stalemate at this position
         const Value sc = search_.gen_root_score();
@@ -603,6 +896,13 @@ void UCI::handle_revgame(std::istringstream& is) {
     // move, gives "revply <i> none".
     int depth = 7;
     is >> depth;
+#if SC_GEN_DEPTH1
+    if (depth < 1) {
+        sync_cout << "info string revgame: depth " << depth << " refused, it must be 1 or more" << sync_endl;
+        sync_cout << "revend" << sync_endl;
+        return;
+    }
+#endif
     std::string rest;
     std::getline(is, rest);
     std::vector<std::string> fens;
@@ -628,8 +928,12 @@ void UCI::handle_revgame(std::istringstream& is) {
             out << "none\n";
             continue;
         }
+#if SC_GEN_INLINE
+        search_.run(board, limits);
+#else
         search_.start(board, limits);
         search_.wait();
+#endif
         if (search_.gen_best_move() == Move(Move::NO_MOVE)) {
             out << "none\n";
             continue;

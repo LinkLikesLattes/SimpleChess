@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <string>
 #include <vector>
 
 namespace engine::tune {
@@ -15,7 +16,7 @@ namespace engine::tune {
 namespace {
 
 struct Param {
-    const char* name;
+    std::string name;
     int*        value;
     int         lo, hi;
 };
@@ -41,6 +42,13 @@ void (*g_on_change)() = nullptr;
 
 bool add(const char* name, int* value, int lo, int hi) {
     registry().push_back({name, value, lo, hi});
+    return true;
+}
+
+bool add6(const char* name, int* values, int lo, int hi) {
+    for (int cell = 0; cell < 6; ++cell)
+        registry().push_back({std::string(name) + "_m" + std::to_string(cell / 2) + "e" + std::to_string(cell % 2),
+                              values + cell, lo, hi});
     return true;
 }
 

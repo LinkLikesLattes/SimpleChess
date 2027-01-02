@@ -43,7 +43,11 @@ class Book {
 
     // Weighted-random choice among the book's legal moves for `board`, or
     // NO_MOVE if unloaded / the position has no entry (book exhausted).
-    [[nodiscard]] Move probe(const Board& board);
+    // `polyglot_ep` is the square the last double pawn push passed over (or the
+    // FEN's en-passant field), legal capture or not: the Polyglot key counts it
+    // whenever a pawn of the side to move stands beside the pushed pawn, while
+    // the board records it only when the capture is legal.
+    [[nodiscard]] Move probe(const Board& board, Square polyglot_ep);
 
    private:
     struct Entry {
